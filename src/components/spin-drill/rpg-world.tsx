@@ -6,7 +6,7 @@ const quests = [
 ];
 export function RpgWorld(){
  const [selected,setSelected]=useState<string|null>(null);
- const [xp]=useState(()=>Number(localStorage.getItem("rq-xp")||0));
+ const xp=0;
  const active=quests.find(q=>q.id===selected);
  return <div className="space-y-5">
  <section className="relative overflow-hidden rounded-2xl border border-amber-900/50 bg-gradient-to-br from-[#171b20] via-[#20251f] to-[#101416] p-5 sm:p-8">
