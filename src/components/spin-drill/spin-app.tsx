@@ -719,6 +719,26 @@ export function SpinApp({ tab, pane, mode }: { tab: Tab; pane: AppPane; mode: "s
     setLastGrade(null);
   }
 
+  function startRpgMission(id: "btn" | "sb_fold") {
+    const missionSpot = findSpot(id);
+    setGroup(missionSpot.group);
+    setSpotId(id);
+    setBb(15);
+    setPracticeMode("ranges");
+    setSession({ total: 0, correct: 0, streak: 0 });
+    setMine("");
+    setSelected("");
+    setLocked(false);
+    setLastGrade(null);
+    setQuiz(null);
+    const missionRange = studyRange(id, 15, live);
+    const picked = pickHand(missionRange, id, store, includeFolds);
+    setReview(picked.review);
+    setCurrent(picked.hand);
+    setCards(dealCombo(picked.hand));
+    setTab("practice");
+  }
+
   function clearAdvance() {
     if (advanceRef.current != null) {
       window.clearTimeout(advanceRef.current);
@@ -1219,7 +1239,7 @@ export function SpinApp({ tab, pane, mode }: { tab: Tab; pane: AppPane; mode: "s
             onBb={tuneStack}
           />
         )}
-        {tab === "rpg" && <RpgWorld />}
+        {tab === "rpg" && <RpgWorld onStartMission={startRpgMission} />}
         {tab === "sim" && <SimLab chartBb={chartBb} focusSpot={spot.id} focusRange={range} live={live} />}
         {tab === "journal" && <JournalPanel />}
         {tab === "craft" && <CraftTable />}
