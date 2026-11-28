@@ -13,6 +13,7 @@ import { EquityDrill } from "@/components/spin-drill/equity-drill";
 import { PotOddsDrill } from "@/components/spin-drill/pot-odds-drill";
 import { PostflopLesson } from "@/components/spin-drill/postflop-lesson";
 import { RangeExperiment } from "@/components/spin-drill/range-experiment";
+import { RpgWorld } from "@/components/spin-drill/rpg-world";
 import { SimLab } from "@/components/spin-drill/sim-lab";
 import { MttDesk } from "@/components/spin-drill/mtt-desk";
 import { GroupHint, SpotExplain } from "@/components/spin-drill/spot-explain";
@@ -59,7 +60,7 @@ import { hotCode } from "@/lib/spin-drill/hotkey";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-export type Tab = "practice" | "strategy" | "table" | "experiment" | "sim" | "hands" | "math" | "stats" | "journal" | "craft" | "sources" | "mtt";
+export type Tab = "practice" | "strategy" | "table" | "experiment" | "sim" | "hands" | "math" | "stats" | "journal" | "craft" | "sources" | "mtt" | "rpg";
 export type AppPane = "lesson" | "anchors" | "drill";
 
 const KEYS: Record<string, MixAction> = {
@@ -687,7 +688,7 @@ export function SpinApp({ tab, pane, mode }: { tab: Tab; pane: AppPane; mode: "s
     if (!params.has("tab")) {
       const saved = localStorage.getItem("spin-open-tab");
       const savedPane = localStorage.getItem("spin-open-pane");
-      const tabs: Tab[] = ["practice", "strategy", "mtt", "experiment", "sim", "hands", "math", "journal", "craft", "sources"];
+      const tabs: Tab[] = ["practice", "strategy", "mtt", "experiment", "rpg", "sim", "hands", "math", "journal", "craft", "sources"];
       const nextPane: AppPane = savedPane === "anchors" || savedPane === "drill" ? savedPane : "lesson";
       const keep = savedMode === "mtt" ? "mtt" : mode;
       if (saved === "table" || saved === "stats") {
@@ -1010,6 +1011,7 @@ export function SpinApp({ tab, pane, mode }: { tab: Tab; pane: AppPane; mode: "s
     { id: "craft", label: "PokerCraft" },
     { id: "sources", label: "Источники" },
     { id: "experiment", label: "GAME" },
+    { id: "rpg", label: "RPG" },
     { id: "hands", label: "Комбинации" },
     { id: "math", label: "Математика" },
   ];
@@ -1192,6 +1194,12 @@ export function SpinApp({ tab, pane, mode }: { tab: Tab; pane: AppPane; mode: "s
           </>
         )}
 
+        {(tab === "experiment" || tab === "rpg") && (
+          <div className="mb-4 flex gap-2 border-b border-border pb-3">
+            <button type="button" onClick={() => setTab("experiment")} className={cn("rounded-md px-4 py-2 text-sm", tab === "experiment" ? "bg-surface-2 text-fg" : "text-muted")}>GAME</button>
+            <button type="button" onClick={() => setTab("rpg")} className={cn("rounded-md px-4 py-2 text-sm", tab === "rpg" ? "bg-surface-2 text-fg" : "text-muted")}>⚔ RPG</button>
+          </div>
+        )}
         {tab === "experiment" && (
           <RangeExperiment
             group={group}
@@ -1203,6 +1211,7 @@ export function SpinApp({ tab, pane, mode }: { tab: Tab; pane: AppPane; mode: "s
             onBb={tuneStack}
           />
         )}
+        {tab === "rpg" && <RpgWorld />}
         {tab === "sim" && <SimLab chartBb={chartBb} focusSpot={spot.id} focusRange={range} live={live} />}
         {tab === "journal" && <JournalPanel />}
         {tab === "craft" && <CraftTable />}
