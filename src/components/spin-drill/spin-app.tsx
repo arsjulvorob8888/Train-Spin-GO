@@ -1011,7 +1011,6 @@ export function SpinApp({ tab, pane, mode }: { tab: Tab; pane: AppPane; mode: "s
     { id: "craft", label: "PokerCraft" },
     { id: "sources", label: "Источники" },
     { id: "experiment", label: "GAME" },
-    { id: "rpg", label: "RPG" },
     { id: "hands", label: "Комбинации" },
     { id: "math", label: "Математика" },
   ];
@@ -1050,7 +1049,9 @@ export function SpinApp({ tab, pane, mode }: { tab: Tab; pane: AppPane; mode: "s
                 ? "MTT 8-max"
                 : tab === "hands"
                 ? "Комбинации"
-                : tab === "experiment"
+                 : tab === "rpg"
+                  ? "RANGE QUEST"
+                  : tab === "experiment"
                   ? "GAME"
                   : tab === "sim"
                     ? "Симулятор"
@@ -1089,6 +1090,13 @@ export function SpinApp({ tab, pane, mode }: { tab: Tab; pane: AppPane; mode: "s
             </button>
           ))}
         </nav>
+        {(tab === "experiment" || tab === "rpg") && (
+          <div className="flex w-full items-center gap-2 border-t border-border pt-2">
+            <span className="mr-2 font-mono text-[10px] tracking-widest text-muted">GAME</span>
+            <button type="button" onClick={() => setTab("experiment")} className={cn("rounded-md px-3 py-1.5 text-xs", tab === "experiment" ? "bg-surface-2 text-fg" : "text-muted hover:text-fg")}>Тренировка</button>
+            <button type="button" onClick={() => setTab("rpg")} className={cn("rounded-md px-3 py-1.5 text-xs", tab === "rpg" ? "bg-amber-950/50 text-amber-200" : "text-muted hover:text-fg")}>⚔ RPG</button>
+          </div>
+        )}
       </header>
 
       <main className="mx-auto w-full max-w-[1280px] flex-1 p-4 sm:p-5">
