@@ -720,6 +720,12 @@ export function SpinApp({ tab, pane, mode }: { tab: Tab; pane: AppPane; mode: "s
   }
 
   function startRpgMission(id: "btn" | "sb_fold") {
+    try {
+      const saved = JSON.parse(localStorage.getItem("range-quest-v1") || "{}");
+      localStorage.setItem("range-quest-v1", JSON.stringify({ ...saved, activeMission: id }));
+    } catch {
+      localStorage.setItem("range-quest-v1", JSON.stringify({ activeMission: id, xp: 0, hp: 100, missions: {} }));
+    }
     const missionSpot = findSpot(id);
     setGroup(missionSpot.group);
     setSpotId(id);
@@ -986,6 +992,33 @@ export function SpinApp({ tab, pane, mode }: { tab: Tab; pane: AppPane; mode: "s
     const nextTotal = session.total + 1;
     const nextStore = record(store, statId, current, g);
     setStore(nextStore);
+    // RANGE QUEST rewards are tied to the actual evaluated answer, never to clicks or navigation.
+    try {
+      const saved = JSON.parse(localStorage.getItem("range-quest-v1") || "{}");
+      const missionId = saved.activeMission;
+      if (missionId === "btn" || missionId === "sb_fold") {
+        const missions = saved.missions && typeof saved.missions === "object" ? saved.missions : {};
+        const previous = missions[missionId] && typeof missions[missionId] === "object" ? missions[missionId] : {};
+        const correct = g === "correct";
+        const streak = correct ? (Number(previous.streak) || 0) + 1 : 0;
+        missions[missionId] = {
+          hands: (Number(previous.hands) || 0) + 1,
+          correctCount: (Number(previous.correctCount) || 0) + (correct ? 1 : 0),
+          streak,
+          bestStreak: Math.max(Number(previous.bestStreak) || 0, streak),
+        };
+        const xpGain = correct ? 10 : g === "mix" ? 2 : 0;
+        const hpLoss = g === "wrong" ? 10 : 0;
+        localStorage.setItem("range-quest-v1", JSON.stringify({
+          ...saved,
+          xp: Math.max(0, Number(saved.xp) || 0) + xpGain,
+          hp: Math.max(0, Math.min(100, (Number(saved.hp) || 100) - hpLoss + (correct ? 2 : 0))),
+          missions,
+        }));
+      }
+    } catch {
+      // Training remains available even if browser storage is unavailable.
+    }
     setSession((s) => ({
       total: nextTotal,
       correct: s.correct + (ok ? 1 : 0),
