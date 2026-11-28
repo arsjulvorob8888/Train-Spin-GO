@@ -1012,7 +1012,7 @@ export function SpinApp({ tab, pane, mode }: { tab: Tab; pane: AppPane; mode: "s
         localStorage.setItem("range-quest-v1", JSON.stringify({
           ...saved,
           xp: Math.max(0, Number(saved.xp) || 0) + xpGain,
-          hp: Math.max(0, Math.min(100, (Number(saved.hp) || 100) - hpLoss + (correct ? 2 : 0))),
+          hp: Math.max(0, Math.min(100, (saved.hp == null ? 100 : Number(saved.hp)) - hpLoss + (correct ? 2 : 0))),
           missions,
         }));
       }
