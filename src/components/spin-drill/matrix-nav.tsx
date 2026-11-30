@@ -36,11 +36,37 @@ import {
   type SpotGroup,
 } from "@/lib/spin-drill/spots";
 import { studyPaint, studyRange } from "@/lib/spin-drill/study-range";
+import {
+  AUTO_ADVANCE_MS,
+  BLITZ_LIVES,
+  BLITZ_MS,
+  EMPTY_RECORDS,
+  RECORDS_KEY,
+  SPRINT_MS,
+  accuracyPct,
+  applySoundToggle,
+  averageMs,
+  comboMultiplier,
+  dangerTicks,
+  dingPitch,
+  inDanger,
+  noteRecords,
+  parseRecords,
+  readSound,
+  remainingMs,
+  settleAnswer,
+  sprintEnded,
+  topMisses,
+  weightedPool,
+  type MistakeBook,
+  type Pace,
+  type Records,
+  type SoundCue,
+} from "@/lib/spin-drill/matrix-game";
 import { cn } from "@/lib/utils";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 
 const BEST_KEY = "matrix-nav-best";
-const SOUND_KEY = "matrix-nav-sound";
 const SPOTS_KEY = "matrix-nav-spots";
 const DEPTHS = [8, 10, 12, 15, 18, 20, 25];
 
@@ -137,6 +163,7 @@ type Result = {
   action: MixAction | null;
   grade: "correct" | "mix" | "wrong" | null;
   plan: LaserPlan;
+  timeout: boolean;
 };
 type Stats = { correct: number; solved: number; streak: number; best: number };
 
@@ -210,25 +237,110 @@ function actionLabels(spot: SpotDef, bb: number, hand: string): Record<MixAction
 
 let audioCtx: AudioContext | null = null;
 
-function beep(ok: boolean) {
+function ensureAudio(): AudioContext | null {
   const Ctx =
     window.AudioContext ??
     (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!Ctx) return;
+  if (!Ctx) return null;
   if (!audioCtx) audioCtx = new Ctx();
   if (audioCtx.state === "suspended") void audioCtx.resume();
-  const ctx = audioCtx;
-  const t = ctx.currentTime;
+  return audioCtx;
+}
+
+function tone(
+  ctx: AudioContext,
+  when: number,
+  freq: number,
+  dur: number,
+  peak: number,
+  type: OscillatorType,
+  slideTo?: number,
+) {
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
-  osc.type = ok ? "sine" : "triangle";
-  osc.frequency.setValueAtTime(ok ? 590 : 180, t);
-  gain.gain.setValueAtTime(0.045, t);
-  gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, when);
+  if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, when + dur);
+  gain.gain.setValueAtTime(0.0001, when);
+  gain.gain.exponentialRampToValueAtTime(peak, when + 0.012);
+  gain.gain.exponentialRampToValueAtTime(0.0001, when + dur);
   osc.connect(gain);
   gain.connect(ctx.destination);
-  osc.start(t);
-  osc.stop(t + 0.16);
+  osc.start(when);
+  osc.stop(when + dur + 0.02);
+}
+
+/** Короткие сигналы без файлов. Контекст создаётся только после жеста. */
+function playMatrixCue(cue: SoundCue, streak: number) {
+  const ctx = ensureAudio();
+  if (!ctx) return;
+  const t = ctx.currentTime;
+  if (cue === "tick") {
+    tone(ctx, t, 880, 0.045, 0.02, "sine");
+    return;
+  }
+  if (cue === "miss") {
+    tone(ctx, t, 196, 0.22, 0.028, "triangle", 140);
+    return;
+  }
+  if (cue === "level") {
+    const mult = comboMultiplier(streak);
+    const notes = mult >= 5 ? [784, 1046, 1318] : mult >= 3 ? [659, 784, 1046] : [523, 659, 784];
+    notes.forEach((freq, index) => tone(ctx, t + index * 0.09, freq, 0.16, 0.045, "sine"));
+    return;
+  }
+  const pitch = dingPitch(streak);
+  tone(ctx, t, pitch, 0.16, 0.05, "sine");
+  tone(ctx, t, pitch * 1.5, 0.14, 0.02, "sine");
+}
+
+const PACES: { id: Pace; label: string }[] = [
+  { id: "off", label: "Без таймера" },
+  { id: "blitz", label: "Блиц 8 с" },
+  { id: "sprint", label: "Спринт 60 с" },
+];
+
+type Summary = {
+  pace: Pace;
+  title: string;
+  accuracy: number | null;
+  average: number | null;
+  bestStreak: number;
+  score: number;
+  sprintCorrect: number | null;
+  top: { hand: string; misses: number }[];
+  fresh: { score: boolean; streak: boolean; sprint: boolean };
+};
+
+function formatSeconds(ms: number) {
+  return `${(ms / 1000).toFixed(1)} с`;
+}
+
+function Burst({ token, kind }: { token: number; kind: "ok" | "combo" | "record" }) {
+  const count = kind === "record" ? 16 : kind === "combo" ? 12 : 8;
+  const colors =
+    kind === "record" ? ["#ffe08a", "#fff6c8", "#ff9ec8"] : ["#fff6c8", "#9af7c8", "#8fd4ff"];
+  return (
+    <div className="pointer-events-none absolute inset-0 z-[5] overflow-hidden" aria-hidden="true">
+      {Array.from({ length: count }, (_, index) => {
+        const angle = (index / count) * Math.PI * 2;
+        const dist = kind === "ok" ? 36 : 58;
+        return (
+          <i
+            key={`${token}-${index}`}
+            className="matrix-bit"
+            style={
+              {
+                background: colors[index % colors.length],
+                "--dx": `${Math.cos(angle) * dist}px`,
+                "--dy": `${Math.sin(angle) * dist * 0.72}px`,
+              } as CSSProperties
+            }
+          />
+        );
+      })}
+    </div>
+  );
 }
 
 function center(pos: CellPos) {
@@ -448,6 +560,20 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   const [rules, setRules] = useState(false);
   const [showRange, setShowRange] = useState(false);
   const [stats, setStats] = useState<Stats>({ correct: 0, solved: 0, streak: 0, best: 0 });
+  const [pace, setPace] = useState<Pace>("off");
+  const [training, setTraining] = useState(false);
+  const [lives, setLives] = useState(BLITZ_LIVES);
+  const [score, setScore] = useState(0);
+  const [sprintHits, setSprintHits] = useState(0);
+  const [records, setRecords] = useState<Records>(EMPTY_RECORDS);
+  const [summary, setSummary] = useState<Summary | null>(null);
+  const [clock, setClock] = useState(() => Date.now());
+  const [fx, setFx] = useState<"ok" | "bad" | null>(null);
+  const [burst, setBurst] = useState<"ok" | "combo" | "record" | null>(null);
+  const [burstToken, setBurstToken] = useState(0);
+  const [multPop, setMultPop] = useState(0);
+  const [recordBanner, setRecordBanner] = useState(false);
+  const [reduceMotion, setReduceMotion] = useState(false);
 
   const modeRef = useRef(mode);
   const filterRef = useRef(filter);
@@ -456,6 +582,29 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   const queueRef = useRef(queue);
   const phaseRef = useRef(phase);
   const soundRef = useRef(sound);
+  const paceRef = useRef(pace);
+  const trainingRef = useRef(training);
+  const pickedRef = useRef<MatrixHand | null>(null);
+  const livesRef = useRef(BLITZ_LIVES);
+  const scoreRef = useRef(0);
+  const streakRef = useRef(0);
+  const sessionBestRef = useRef(0);
+  const solvedRef = useRef(0);
+  const correctRef = useRef(0);
+  const sprintCorrectRef = useRef(0);
+  const timeSumRef = useRef(0);
+  const bookRef = useRef<MistakeBook>({});
+  const recordsRef = useRef<Records>(EMPTY_RECORDS);
+  const summaryRef = useRef<Summary | null>(null);
+  const freshRef = useRef({ score: false, streak: false, sprint: false });
+  const askedAtRef = useRef(Date.now());
+  const sprintStartRef = useRef(Date.now());
+  const advanceRef = useRef<number | null>(null);
+  const reduceMotionRef = useRef(false);
+  const finishRef = useRef<
+    (cell: MatrixHand | null, action: MixAction | null, reason?: "timeout") => void
+  >(() => {});
+  const endSprintRef = useRef<() => void>(() => {});
   modeRef.current = mode;
   filterRef.current = filter;
   spotsRef.current = spots;
@@ -463,10 +612,22 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   queueRef.current = queue;
   phaseRef.current = phase;
   soundRef.current = sound;
+  paceRef.current = pace;
+  trainingRef.current = training;
+  reduceMotionRef.current = reduceMotion;
+  finishRef.current = finish;
+  endSprintRef.current = endSprint;
 
   function rememberQueue(next: RepeatItem[]) {
     queueRef.current = next;
     setQueue(next);
+  }
+
+  function clearAdvance() {
+    if (advanceRef.current != null) {
+      window.clearTimeout(advanceRef.current);
+      advanceRef.current = null;
+    }
   }
 
   function deal(
@@ -474,9 +635,12 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
     nextFilter = filterRef.current,
     picks = spotsRef.current,
   ) {
-    const pool = (nextMode === "free" ? handsMatching(nextFilter) : MATRIX).map(
+    if (summaryRef.current) return;
+    clearAdvance();
+    const labels = (nextMode === "free" ? handsMatching(nextFilter) : MATRIX).map(
       (hand) => hand.label,
     );
+    const pool = trainingRef.current ? weightedPool(labels, bookRef.current) : labels;
     const keys = nextMode === "free" ? [""] : picks.map((spot) => spotKey(spot.id, spot.bb));
     const current = questionRef.current;
     const drawn = drawQuestion(
@@ -500,59 +664,183 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
     const next = { hand, spotKey: drawn.spotKey, cards: dealFaces(hand.label) };
     questionRef.current = next;
     phaseRef.current = "ask";
+    pickedRef.current = null;
+    askedAtRef.current = Date.now();
     rememberQueue(drawn.queue);
     setQuestion(next);
     setPicked(null);
     setResult(null);
     setPhase("ask");
+    setClock(Date.now());
+    setFx(null);
   }
 
-  function finish(cell: MatrixHand, action: MixAction | null) {
+  function popBurst(kind: "ok" | "combo" | "record") {
+    if (reduceMotionRef.current) return;
+    setBurst(kind);
+    setBurstToken((value) => value + 1);
+  }
+
+  function persistRecords(next: { score: number; streak: number; sprint: number | null }) {
+    const noted = noteRecords(recordsRef.current, next);
+    const was = freshRef.current;
+    const newly =
+      (noted.fresh.score && !was.score) ||
+      (noted.fresh.streak && !was.streak) ||
+      (noted.fresh.sprint && !was.sprint);
+    recordsRef.current = noted.records;
+    setRecords(noted.records);
+    freshRef.current = {
+      score: was.score || noted.fresh.score,
+      streak: was.streak || noted.fresh.streak,
+      sprint: was.sprint || noted.fresh.sprint,
+    };
+    try {
+      localStorage.setItem(RECORDS_KEY, JSON.stringify(noted.records));
+      localStorage.setItem(BEST_KEY, String(noted.records.bestStreak));
+    } catch {
+      // Рекорд остаётся на экране, даже если хранилище недоступно.
+    }
+    if (newly) {
+      setRecordBanner(true);
+      popBurst("record");
+    }
+    return { records: noted.records, fresh: noted.fresh, celebrated: newly };
+  }
+
+  function openSummary(reason: "lives" | "sprint") {
+    clearAdvance();
+    const paceNow = paceRef.current;
+    const next: Summary = {
+      pace: paceNow,
+      title: reason === "sprint" ? "Спринт окончен" : "Блиц окончен",
+      accuracy: accuracyPct(correctRef.current, solvedRef.current),
+      average: averageMs(timeSumRef.current, solvedRef.current),
+      bestStreak: sessionBestRef.current,
+      score: scoreRef.current,
+      sprintCorrect: reason === "sprint" ? sprintCorrectRef.current : null,
+      top: topMisses(bookRef.current, 3),
+      fresh: { ...freshRef.current },
+    };
+    summaryRef.current = next;
+    setSummary(next);
+  }
+
+  function resetSitting(nextPace: Pace, keepBook: boolean) {
+    clearAdvance();
+    paceRef.current = nextPace;
+    setPace(nextPace);
+    livesRef.current = BLITZ_LIVES;
+    setLives(BLITZ_LIVES);
+    scoreRef.current = 0;
+    setScore(0);
+    streakRef.current = 0;
+    sessionBestRef.current = 0;
+    solvedRef.current = 0;
+    correctRef.current = 0;
+    sprintCorrectRef.current = 0;
+    setSprintHits(0);
+    timeSumRef.current = 0;
+    freshRef.current = { score: false, streak: false, sprint: false };
+    sprintStartRef.current = Date.now();
+    if (!keepBook) bookRef.current = {};
+    summaryRef.current = null;
+    setSummary(null);
+    setRecordBanner(false);
+    setFx(null);
+    setStats((prev) => ({ correct: 0, solved: 0, streak: 0, best: prev.best }));
+    setClock(Date.now());
+  }
+
+  function finish(cell: MatrixHand | null, action: MixAction | null, reason?: "timeout") {
     const current = questionRef.current;
-    if (!current) return;
+    if (!current || phaseRef.current === "done" || summaryRef.current) return;
     phaseRef.current = "done";
-    const cellOk = cell.label === current.hand.label;
+    const timeout = reason === "timeout";
+    const matched = cell != null && cell.label === current.hand.label;
+    const cellOk = matched && !timeout;
     const parsed = parseSpotKey(current.spotKey);
     const spot = parsed ? findSpot(parsed.id) : null;
     const range = parsed && spot ? studyRange(spot.id, parsed.bb, live) : null;
     const actionGrade =
-      action && range ? grade(mixOf(range, current.hand.label), action) : undefined;
-    const score = scoreAnswer(cellOk, actionGrade);
-    if (score.repeat)
-      rememberQueue(scheduleRepeat(queueRef.current, current.hand.label, current.spotKey));
-    setStats((prev) => {
-      const streak = score.ok ? prev.streak + 1 : 0;
-      let stored = 0;
-      try {
-        stored = Number(localStorage.getItem(BEST_KEY)) || 0;
-      } catch {
-        stored = prev.best;
-      }
-      const best = Math.max(prev.best, stored, streak);
-      if (best > stored) {
-        try {
-          localStorage.setItem(BEST_KEY, String(best));
-        } catch {
-          // Best streak stays on screen even if it cannot be stored.
-        }
-      }
-      return { correct: prev.correct + (score.ok ? 1 : 0), solved: prev.solved + 1, streak, best };
+      !timeout && action && range ? grade(mixOf(range, current.hand.label), action) : undefined;
+    const judged = scoreAnswer(cellOk, timeout ? "wrong" : actionGrade);
+    const elapsed = timeout ? BLITZ_MS : Math.max(Date.now() - askedAtRef.current, 0);
+    const step = settleAnswer({
+      ok: judged.ok,
+      timeout,
+      elapsedMs: elapsed,
+      limitMs: BLITZ_MS,
+      lives: livesRef.current,
+      pace: paceRef.current,
+      streak: streakRef.current,
+      hand: current.hand.label,
+      book: bookRef.current,
     });
-    if (soundRef.current) beep(score.ok);
-    setPicked(cell);
-    setResult({ cellOk, action, grade: actionGrade ?? null, plan: laserPlan(current.hand) });
+    if (judged.repeat)
+      rememberQueue(scheduleRepeat(queueRef.current, current.hand.label, current.spotKey));
+    bookRef.current = step.book;
+    livesRef.current = step.lives;
+    scoreRef.current += step.gain.points;
+    streakRef.current = step.streak;
+    sessionBestRef.current = Math.max(sessionBestRef.current, step.streak);
+    solvedRef.current += 1;
+    if (step.ok) correctRef.current += 1;
+    if (step.ok && paceRef.current === "sprint") {
+      sprintCorrectRef.current += 1;
+      setSprintHits(sprintCorrectRef.current);
+    }
+    timeSumRef.current += Math.min(elapsed, 60_000);
+    setLives(step.lives);
+    setScore(scoreRef.current);
+    setStats((prev) => ({
+      correct: prev.correct + (step.ok ? 1 : 0),
+      solved: prev.solved + 1,
+      streak: step.streak,
+      best: Math.max(prev.best, step.streak),
+    }));
+    const saved = persistRecords({
+      score: scoreRef.current,
+      streak: Math.max(sessionBestRef.current, step.streak),
+      sprint: null,
+    });
+    if (soundRef.current) playMatrixCue(step.cue, step.streak);
+    if (step.leveledUp) {
+      setMultPop((value) => value + 1);
+      if (!saved.celebrated) popBurst("combo");
+    } else if (step.ok && !saved.celebrated) popBurst("ok");
+    setFx(step.ok ? "ok" : "bad");
+    const shownPick = cell && !matched ? cell : cellOk ? cell : null;
+    pickedRef.current = shownPick;
+    setPicked(shownPick);
+    setResult({
+      cellOk,
+      action: timeout ? null : action,
+      grade: timeout ? "wrong" : (actionGrade ?? null),
+      plan: laserPlan(current.hand),
+      timeout,
+    });
     setShot((value) => value + 1);
     setPhase("done");
+    if (step.ended) openSummary("lives");
+    else if (step.autoAdvance) {
+      advanceRef.current = window.setTimeout(() => {
+        advanceRef.current = null;
+        if (summaryRef.current || phaseRef.current !== "done") return;
+        deal();
+      }, AUTO_ADVANCE_MS);
+    }
   }
 
   function chooseCell(hand: MatrixHand) {
-    if (phaseRef.current !== "ask" || !questionRef.current) return;
+    if (phaseRef.current !== "ask" || !questionRef.current || summaryRef.current) return;
     if (
       modeRef.current === "free" &&
       filterRef.current !== "all" &&
       hand.type !== filterRef.current
     )
       return;
+    pickedRef.current = hand;
     setPicked(hand);
     if (modeRef.current === "free") {
       finish(hand, null);
@@ -563,30 +851,141 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   }
 
   function chooseAction(action: MixAction) {
-    if (phaseRef.current !== "action" || !picked) return;
+    if (phaseRef.current !== "action" || !pickedRef.current || summaryRef.current) return;
     const parsed = questionRef.current ? parseSpotKey(questionRef.current.spotKey) : null;
     const spot = parsed ? findSpot(parsed.id) : null;
     if (!spot || !spot.actions.includes(action)) return;
-    finish(picked, action);
+    finish(pickedRef.current, action);
+  }
+
+  function choosePace(next: Pace) {
+    if (next === paceRef.current && !trainingRef.current && !summaryRef.current) return;
+    trainingRef.current = false;
+    setTraining(false);
+    resetSitting(next, false);
+    deal();
+  }
+
+  function again() {
+    const nextPace = summaryRef.current?.pace ?? paceRef.current;
+    trainingRef.current = false;
+    setTraining(false);
+    resetSitting(nextPace, false);
+    deal();
+  }
+
+  function startTraining() {
+    if (!topMisses(bookRef.current, 1).length) return;
+    trainingRef.current = true;
+    setTraining(true);
+    resetSitting("off", true);
+    deal();
+  }
+
+  function endSprint() {
+    if (summaryRef.current || paceRef.current !== "sprint") return;
+    persistRecords({
+      score: scoreRef.current,
+      streak: sessionBestRef.current,
+      sprint: sprintCorrectRef.current,
+    });
+    openSummary("sprint");
   }
 
   useEffect(() => {
     let nextBest = 0;
+    let storedRecords = EMPTY_RECORDS;
     try {
       nextBest = Number(localStorage.getItem(BEST_KEY)) || 0;
-      setSound(localStorage.getItem(SOUND_KEY) !== "0");
-      soundRef.current = localStorage.getItem(SOUND_KEY) !== "0";
+      storedRecords = parseRecords(localStorage.getItem(RECORDS_KEY));
+      const on = readSound(localStorage);
+      setSound(on);
+      soundRef.current = on;
     } catch {
       nextBest = 0;
     }
+    const merged = {
+      ...storedRecords,
+      bestStreak: Math.max(storedRecords.bestStreak, nextBest),
+    };
+    recordsRef.current = merged;
+    setRecords(merged);
     const saved = readSpots();
     setSpots(saved);
     spotsRef.current = saved;
-    setStats((prev) => ({ ...prev, best: nextBest }));
+    setStats((prev) => ({ ...prev, best: merged.bestStreak }));
     deal("free", "all", saved);
     // The first hand is dealt once, after stored settings are read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    const unlock = () => {
+      if (ensureAudio()) {
+        window.removeEventListener("pointerdown", unlock);
+        window.removeEventListener("keydown", unlock);
+      }
+    };
+    window.addEventListener("pointerdown", unlock);
+    window.addEventListener("keydown", unlock);
+    return () => {
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
+    };
+  }, []);
+
+  useEffect(() => {
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const apply = () => {
+      reduceMotionRef.current = media.matches;
+      setReduceMotion(media.matches);
+    };
+    apply();
+    media.addEventListener("change", apply);
+    return () => media.removeEventListener("change", apply);
+  }, []);
+
+  useEffect(() => {
+    if (!recordBanner) return;
+    const id = window.setTimeout(() => setRecordBanner(false), 2600);
+    return () => window.clearTimeout(id);
+  }, [recordBanner]);
+
+  useEffect(() => {
+    return () => clearAdvance();
+  }, []);
+
+  useEffect(() => {
+    if (pace !== "blitz" || summary || (phase !== "ask" && phase !== "action") || !question) return;
+    let prev = remainingMs(Date.now() - askedAtRef.current, BLITZ_MS);
+    const id = window.setInterval(() => {
+      const next = remainingMs(Date.now() - askedAtRef.current, BLITZ_MS);
+      if (soundRef.current) {
+        for (const _mark of dangerTicks(prev, next)) playMatrixCue("tick", 0);
+      }
+      prev = next;
+      if (next <= 0) {
+        window.clearInterval(id);
+        finishRef.current(pickedRef.current, null, "timeout");
+        return;
+      }
+      setClock(Date.now());
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [pace, phase, question, summary]);
+
+  useEffect(() => {
+    if (pace !== "sprint" || summary) return;
+    const id = window.setInterval(() => {
+      if (sprintEnded(Date.now() - sprintStartRef.current)) {
+        window.clearInterval(id);
+        endSprintRef.current();
+        return;
+      }
+      setClock(Date.now());
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [pace, summary]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -597,6 +996,7 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
       )
         return;
       if (event.key === "Enter" && phaseRef.current === "done") {
+        if (summaryRef.current) return;
         if (target instanceof HTMLButtonElement && target.dataset.testid === "matrix-next") return;
         event.preventDefault();
         deal();
@@ -648,10 +1048,16 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
     status = "Клетка выбрана. Теперь действие в этом споте";
     statusTone = "bg-surface-2 text-fg";
   } else if (phase === "done" && result && question) {
+    if (result.timeout) {
+      status = `Время вышло. Верно — ${question.hand.label}.`;
+      statusTone = "bg-bad/15 text-bad";
+    }
     const cellText = result.cellOk
       ? `Клетка верная: ${question.hand.label}.`
       : `Клетка мимо. Верно — ${question.hand.label}.`;
-    if (!mix || !labels || !result.grade || !result.action) {
+    if (result.timeout) {
+      statusTone = "bg-bad/15 text-bad";
+    } else if (!mix || !labels || !result.grade || !result.action) {
       status = result.cellOk ? `Верно. ${question.hand.label} на своём месте.` : cellText;
     } else if (result.grade === "correct") {
       status = `${cellText} Действие верное: ${labels[result.action]}.`;
@@ -662,9 +1068,21 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
       const best = primary(mix);
       status = `${cellText} Нужно ${labels[best]} (${mix[best]}%).`;
     }
-    statusTone =
-      result.cellOk && result.grade !== "wrong" ? "bg-ok/15 text-ok" : "bg-bad/15 text-bad";
+    if (!result.timeout) {
+      statusTone =
+        result.cellOk && result.grade !== "wrong" ? "bg-ok/15 text-ok" : "bg-bad/15 text-bad";
+    }
   }
+
+  const blitzActive = pace === "blitz" && !summary && (phase === "ask" || phase === "action");
+  const blitzLeft = blitzActive ? remainingMs(clock - askedAtRef.current, BLITZ_MS) : BLITZ_MS;
+  const blitzDanger = blitzActive && inDanger(blitzLeft);
+  const sprintLeft =
+    pace === "sprint" && !summary
+      ? remainingMs(clock - sprintStartRef.current, SPRINT_MS)
+      : SPRINT_MS;
+  const ring = 2 * Math.PI * 15;
+  const ringOffset = ring * (1 - blitzLeft / BLITZ_MS);
 
   return (
     <div className="space-y-4">
@@ -675,8 +1093,8 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
           </p>
           <h2 className="text-lg font-medium">Найди руку на карте 13×13</h2>
           <p className="mt-1 max-w-2xl text-sm text-muted">
-            Подписи рук скрыты. Ориентир — цвет зоны и граница восьмёрок. После ответа лучи
-            показывают путь от опорных пар.
+            Подписи рук скрыты. Ориентир — цвет зоны и граница восьмёрок. Верная рука сама открывает
+            следующую, ошибка остаётся на экране.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -685,15 +1103,18 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
           </span>
           <button
             type="button"
+            data-testid="matrix-sound"
+            aria-pressed={sound}
             onClick={() => {
               setSound((on) => {
-                const next = !on;
-                soundRef.current = next;
+                let next = !on;
                 try {
-                  localStorage.setItem(SOUND_KEY, next ? "1" : "0");
+                  next = applySoundToggle(on, localStorage);
                 } catch {
-                  // Sound stays toggled on screen.
+                  next = !on;
                 }
+                soundRef.current = next;
+                if (next) ensureAudio();
                 return next;
               });
             }}
@@ -718,7 +1139,9 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
             key={id}
             type="button"
             onClick={() => {
-              if (id === mode) return;
+              if (id === mode && !summaryRef.current) return;
+              summaryRef.current = null;
+              setSummary(null);
               setMode(id);
               modeRef.current = id;
               deal(id);
@@ -732,6 +1155,32 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
           </button>
         ))}
       </div>
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-xs text-muted">Темп</span>
+        {PACES.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            data-testid={`matrix-pace-${item.id}`}
+            aria-pressed={pace === item.id && !training}
+            onClick={() => choosePace(item.id)}
+            className={cn(
+              "h-11 rounded-full border px-3 text-sm",
+              pace === item.id && !training
+                ? "border-fg bg-fg text-bg"
+                : "border-border bg-surface-2 text-muted",
+            )}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+      {training ? (
+        <p className="text-sm text-muted">
+          Тренируем ошибки: эти руки выпадают чаще, пока дважды подряд не закроешь их верно.
+        </p>
+      ) : null}
 
       {mode === "free" ? (
         <div className="flex flex-wrap items-center gap-2">
@@ -861,7 +1310,10 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
         <section className="order-2 rounded-2xl border border-border bg-surface p-3 sm:p-4 lg:order-1">
           <div className="relative mx-auto w-full max-w-[720px]">
             <div
-              className="relative grid aspect-square w-full grid-cols-13 overflow-hidden rounded-md border border-[#34445d]"
+              className={cn(
+                "relative grid aspect-square w-full grid-cols-13 overflow-hidden rounded-md border border-[#34445d]",
+                fx === "bad" && !reduceMotion && "matrix-shake",
+              )}
               style={{ gridTemplateRows: "repeat(13, minmax(0, 1fr))" }}
               role="grid"
               aria-label="Матрица стартовых рук"
@@ -870,6 +1322,11 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
               {MATRIX.map((hand) => {
                 const dim = mode === "free" && filter !== "all" && hand.type !== filter;
                 const marked = phase === "action" && picked?.label === hand.label;
+                const hit =
+                  phase === "done" &&
+                  result?.cellOk &&
+                  question?.hand.label === hand.label &&
+                  !reduceMotion;
                 const tone = zoneTone(hand);
                 const slices = shownRange ? segs(mixOf(shownRange, hand.label)) : null;
                 return (
@@ -890,11 +1347,15 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
                         : phase === "ask" && "hover:brightness-110",
                       phase !== "ask" && "cursor-default",
                       marked && "z-[3] shadow-[inset_0_0_0_2px_#f7f4ee]",
+                      hit && "matrix-cell-pulse",
                     )}
                   >
                     {slices ? (
                       <>
-                        <span className="pointer-events-none absolute inset-0 flex" aria-hidden="true">
+                        <span
+                          className="pointer-events-none absolute inset-0 flex"
+                          aria-hidden="true"
+                        >
                           {slices.map((slice) => (
                             <i
                               key={slice.a}
@@ -928,7 +1389,7 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
                     "linear-gradient(45deg, transparent 49.65%, rgba(28,40,58,0.34) 49.8%, rgba(28,40,58,0.34) 50.2%, transparent 50.35%)",
                 }}
               />
-              {phase === "done" && result && picked ? (
+              {phase === "done" && result ? (
                 <LaserOverlay
                   plan={result.plan}
                   picked={picked}
@@ -936,6 +1397,10 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
                   shot={shot}
                 />
               ) : null}
+              {fx === "bad" && !reduceMotion ? (
+                <div className="matrix-flash pointer-events-none absolute inset-0 z-[4] bg-[#d63636]" />
+              ) : null}
+              {burst && !reduceMotion ? <Burst token={burstToken} kind={burst} /> : null}
             </div>
             <div className="mt-1 flex justify-between px-1 font-mono text-[10px] uppercase tracking-wider text-subtle">
               <span>Старше</span>
@@ -973,10 +1438,100 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
         </section>
 
         <aside className="order-1 space-y-3 lg:order-2">
-          <section className="rounded-2xl border border-border bg-surface p-4">
-            <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-subtle">
-              Найди на карте
-            </p>
+          {summary ? (
+            <section
+              className="rounded-2xl border border-border bg-surface p-4"
+              data-testid="matrix-results"
+            >
+              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-subtle">
+                Сессия
+              </p>
+              <h3 className="mt-1 text-base font-medium">{summary.title}</h3>
+              {summary.fresh.score || summary.fresh.streak || summary.fresh.sprint ? (
+                <p className="mt-2 text-sm font-medium text-ok">Новый рекорд!</p>
+              ) : null}
+              <dl className="mt-3 grid grid-cols-2 gap-2 text-sm">
+                <div className="rounded-lg bg-surface-2 px-3 py-2">
+                  <dt className="text-xs text-muted">Точность</dt>
+                  <dd className="font-mono text-lg">
+                    {summary.accuracy == null ? "—" : `${summary.accuracy}%`}
+                  </dd>
+                </div>
+                <div className="rounded-lg bg-surface-2 px-3 py-2">
+                  <dt className="text-xs text-muted">Среднее время</dt>
+                  <dd className="font-mono text-lg">
+                    {summary.average == null ? "—" : formatSeconds(summary.average)}
+                  </dd>
+                </div>
+                <div className="rounded-lg bg-surface-2 px-3 py-2">
+                  <dt className="text-xs text-muted">Лучшая серия</dt>
+                  <dd className="font-mono text-lg">{summary.bestStreak}</dd>
+                </div>
+                <div className="rounded-lg bg-surface-2 px-3 py-2">
+                  <dt className="text-xs text-muted">Очки</dt>
+                  <dd className="font-mono text-lg">{summary.score}</dd>
+                </div>
+              </dl>
+              {summary.sprintCorrect != null ? (
+                <p className="mt-3 text-sm">
+                  Верных за минуту: <b className="font-mono">{summary.sprintCorrect}</b>
+                </p>
+              ) : null}
+              <div className="mt-3">
+                <p className="text-xs text-muted">Где чаще ошибался</p>
+                {summary.top.length ? (
+                  <ol className="mt-1 space-y-1 font-mono text-sm">
+                    {summary.top.map((item, index) => (
+                      <li key={item.hand}>
+                        {index + 1}. {item.hand} · {item.misses}
+                      </li>
+                    ))}
+                  </ol>
+                ) : (
+                  <p className="mt-1 text-sm">Ошибок не было.</p>
+                )}
+              </div>
+              <div className={cn("mt-3 rounded-lg px-3 py-2 text-sm", statusTone)}>{status}</div>
+              <button
+                type="button"
+                data-testid="matrix-again"
+                onClick={again}
+                className="mt-3 h-11 w-full rounded-lg bg-fg text-sm font-medium text-bg"
+              >
+                Ещё раз
+              </button>
+              <button
+                type="button"
+                data-testid="matrix-train"
+                disabled={!summary.top.length}
+                onClick={startTraining}
+                className="mt-2 h-11 w-full rounded-lg border border-border bg-surface-2 text-sm font-medium disabled:cursor-default disabled:text-muted"
+              >
+                Тренировать ошибки
+              </button>
+            </section>
+          ) : null}
+          <section
+            className={cn("rounded-2xl border border-border bg-surface p-4", summary && "hidden")}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-subtle">
+                Найди на карте
+              </p>
+              {pace === "blitz" ? (
+                <p
+                  className="flex gap-1 text-lg leading-none"
+                  data-testid="matrix-lives"
+                  aria-label={`Жизни: ${lives} из ${BLITZ_LIVES}`}
+                >
+                  {Array.from({ length: BLITZ_LIVES }, (_, index) => (
+                    <span key={index} className={index < lives ? "text-bad" : "text-subtle"}>
+                      ♥
+                    </span>
+                  ))}
+                </p>
+              ) : null}
+            </div>
             {question && spot ? (
               <p className="mt-1 text-sm font-medium">
                 {spot.title} · {parsed?.bb}bb
@@ -990,10 +1545,53 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
                 <div
                   className="mt-3 flex items-center justify-center gap-3"
                   aria-label={question.hand.label}
+                  data-testid="matrix-hand"
                 >
                   <PipCard card={question.cards[0]} tilt={-8} small />
                   <PipCard card={question.cards[1]} tilt={7} small />
                 </div>
+                {blitzActive ? (
+                  <div className="mx-auto mt-3 flex max-w-[240px] items-center gap-2">
+                    <svg viewBox="0 0 36 36" className="size-10 shrink-0" aria-hidden="true">
+                      <circle
+                        cx="18"
+                        cy="18"
+                        r="15"
+                        className="fill-none stroke-border"
+                        strokeWidth="3"
+                      />
+                      <circle
+                        cx="18"
+                        cy="18"
+                        r="15"
+                        className={cn("fill-none", blitzDanger ? "stroke-bad" : "stroke-ok")}
+                        strokeWidth="3"
+                        strokeLinecap="round"
+                        strokeDasharray={ring}
+                        strokeDashoffset={ringOffset}
+                        transform="rotate(-90 18 18)"
+                      />
+                    </svg>
+                    <div className="min-w-0 flex-1">
+                      <div className="h-1.5 overflow-hidden rounded-full bg-surface-2">
+                        <div
+                          className={cn("h-full", blitzDanger ? "bg-bad" : "bg-ok")}
+                          style={{
+                            width: `${Math.max(0, Math.min(100, (blitzLeft / BLITZ_MS) * 100))}%`,
+                          }}
+                        />
+                      </div>
+                      <p
+                        className={cn(
+                          "mt-1 text-center font-mono text-xs",
+                          blitzDanger ? "text-bad" : "text-muted",
+                        )}
+                      >
+                        {formatSeconds(blitzLeft)}
+                      </p>
+                    </div>
+                  </div>
+                ) : null}
                 <p className="text-center text-xs text-muted">{KIND[question.hand.type]}</p>
               </>
             ) : (
@@ -1047,8 +1645,29 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
             >
               Следующая рука
             </button>
-            <p className="mt-2 text-center text-[11px] text-subtle">Enter — следующая рука</p>
+            <p className="mt-2 text-center text-[11px] text-subtle">
+              Верный ответ сам сдаёт следующую руку. Enter — сразу.
+            </p>
           </section>
+
+          {pace === "sprint" && !summary ? (
+            <section
+              className="rounded-2xl border border-border bg-surface px-4 py-3"
+              data-testid="matrix-sprint"
+            >
+              <div className="h-1.5 overflow-hidden rounded-full bg-surface-2">
+                <div
+                  className="h-full bg-ok"
+                  style={{
+                    width: `${Math.max(0, Math.min(100, (sprintLeft / SPRINT_MS) * 100))}%`,
+                  }}
+                />
+              </div>
+              <p className="mt-2 text-center font-mono text-xs text-muted">
+                Осталось {Math.ceil(sprintLeft / 1000)} с · верных {sprintHits}
+              </p>
+            </section>
+          ) : null}
 
           <section className="grid grid-cols-3 gap-px overflow-hidden rounded-2xl border border-border bg-border">
             {(
@@ -1056,16 +1675,32 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
                 ["Серия", stats.streak ? `${stats.streak}×` : "0"],
                 ["Точность", accuracy],
                 ["Решено", String(stats.solved)],
+                ["Очки", String(score)],
+                ["Комбо", `x${comboMultiplier(stats.streak)}`],
+                ["Рекорд", String(records.bestScore)],
               ] as const
             ).map(([label, value]) => (
               <div key={label} className="bg-surface px-2 py-3 text-center">
                 <p className="font-mono text-[10px] uppercase tracking-wider text-subtle">
                   {label}
                 </p>
-                <p className="mt-1 font-mono text-lg text-fg">{value}</p>
+                <p
+                  className={cn(
+                    "mt-1 font-mono text-lg text-fg",
+                    label === "Комбо" && multPop > 0 && !reduceMotion && "matrix-mult-pop",
+                  )}
+                  key={label === "Комбо" ? multPop : label}
+                >
+                  {value}
+                </p>
               </div>
             ))}
           </section>
+          {recordBanner ? (
+            <p className="text-center text-sm font-medium text-ok" aria-live="polite">
+              Новый рекорд!
+            </p>
+          ) : null}
           {waiting > 0 ? (
             <p className="text-center font-mono text-xs text-muted">К повтору {waiting}</p>
           ) : null}
@@ -1142,11 +1777,13 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
                 пары подсвечивается сама клетка и мягкий луч вдоль диагонали.
               </p>
               <p>
-                В режиме с рейнджами сначала клетка, потом действие спота. «Показать рейндж»
-                рисует спот текущего вопроса мягкими цветами: рамка клетки остаётся цветом зоны.
-                Следующая рука показывает рейндж уже нового вопроса. Микс засчитывается так же, как
-                в тренировке: доля от 20%, если это не главное действие. Точные частоты видны после
-                ответа. Ошибочная рука возвращается через несколько ходов.
+                В режиме с рейнджами сначала клетка, потом действие спота. «Показать рейндж» рисует
+                спот текущего вопроса мягкими цветами: рамка клетки остаётся цветом зоны. Следующая
+                рука показывает рейндж уже нового вопроса. Микс засчитывается так же, как в
+                тренировке: доля от 20%, если это не главное действие. Точные частоты видны после
+                ответа. Ошибочная рука возвращается через несколько ходов. Блиц даёт 8 секунд и три
+                жизни, спринт считает верные ответы за минуту. Серия с 5, 10 и 20 рук поднимает
+                множитель очков.
               </p>
             </div>
             <button
