@@ -63,6 +63,15 @@ import {
   type Records,
   type SoundCue,
 } from "@/lib/spin-drill/matrix-game";
+import {
+  cheerKind,
+  emptyQueues,
+  isStreakMilestone,
+  rankAt,
+  rankedUp,
+  takeCheer,
+  type CheerQueues,
+} from "@/lib/spin-drill/matrix-cheers";
 import { cn } from "@/lib/utils";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 
@@ -316,15 +325,17 @@ function formatSeconds(ms: number) {
   return `${(ms / 1000).toFixed(1)} с`;
 }
 
-function Burst({ token, kind }: { token: number; kind: "ok" | "combo" | "record" }) {
-  const count = kind === "record" ? 16 : kind === "combo" ? 12 : 8;
+function Burst({ token, kind }: { token: number; kind: "ok" | "combo" | "record" | "party" }) {
+  const count = kind === "party" ? 28 : kind === "record" ? 20 : kind === "combo" ? 12 : 10;
   const colors =
-    kind === "record" ? ["#ffe08a", "#fff6c8", "#ff9ec8"] : ["#fff6c8", "#9af7c8", "#8fd4ff"];
+    kind === "ok"
+      ? ["#fff6c8", "#9af7c8", "#8fd4ff"]
+      : ["#ffe08a", "#fff6c8", "#ff9ec8", "#9af7c8"];
   return (
     <div className="pointer-events-none absolute inset-0 z-[5] overflow-hidden" aria-hidden="true">
       {Array.from({ length: count }, (_, index) => {
         const angle = (index / count) * Math.PI * 2;
-        const dist = kind === "ok" ? 36 : 58;
+        const dist = kind === "ok" ? 42 : kind === "party" ? 78 : 64;
         return (
           <i
             key={`${token}-${index}`}
@@ -569,11 +580,13 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   const [summary, setSummary] = useState<Summary | null>(null);
   const [clock, setClock] = useState(() => Date.now());
   const [fx, setFx] = useState<"ok" | "bad" | null>(null);
-  const [burst, setBurst] = useState<"ok" | "combo" | "record" | null>(null);
+  const [burst, setBurst] = useState<"ok" | "combo" | "record" | "party" | null>(null);
   const [burstToken, setBurstToken] = useState(0);
   const [multPop, setMultPop] = useState(0);
   const [recordBanner, setRecordBanner] = useState(false);
   const [reduceMotion, setReduceMotion] = useState(false);
+  const [party, setParty] = useState(false);
+  const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
 
   const modeRef = useRef(mode);
   const filterRef = useRef(filter);
@@ -601,6 +614,9 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   const sprintStartRef = useRef(Date.now());
   const advanceRef = useRef<number | null>(null);
   const reduceMotionRef = useRef(false);
+  const queuesRef = useRef<CheerQueues>(emptyQueues());
+  const cheerIdRef = useRef(0);
+  const partyTimerRef = useRef<number | null>(null);
   const finishRef = useRef<
     (cell: MatrixHand | null, action: MixAction | null, reason?: "timeout") => void
   >(() => {});
@@ -675,7 +691,7 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
     setFx(null);
   }
 
-  function popBurst(kind: "ok" | "combo" | "record") {
+  function popBurst(kind: "ok" | "combo" | "record" | "party") {
     if (reduceMotionRef.current) return;
     setBurst(kind);
     setBurstToken((value) => value + 1);
@@ -782,6 +798,8 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
     bookRef.current = step.book;
     livesRef.current = step.lives;
     scoreRef.current += step.gain.points;
+    const prevStreak = streakRef.current;
+    const beforeBest = recordsRef.current.bestScore;
     streakRef.current = step.streak;
     sessionBestRef.current = Math.max(sessionBestRef.current, step.streak);
     solvedRef.current += 1;
@@ -805,10 +823,44 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
       sprint: null,
     });
     if (soundRef.current) playMatrixCue(step.cue, step.streak);
-    if (step.leveledUp) {
-      setMultPop((value) => value + 1);
-      if (!saved.celebrated) popBurst("combo");
+    const milestone = step.ok && isStreakMilestone(step.streak);
+    if (step.leveledUp) setMultPop((value) => value + 1);
+    if (milestone) {
+      if (!reduceMotionRef.current) {
+        setParty(true);
+        if (partyTimerRef.current != null) window.clearTimeout(partyTimerRef.current);
+        partyTimerRef.current = window.setTimeout(() => {
+          partyTimerRef.current = null;
+          setParty(false);
+        }, 720);
+        if (!saved.celebrated) popBurst("party");
+      }
     } else if (step.ok && !saved.celebrated) popBurst("ok");
+    const kind = cheerKind({
+      ok: step.ok,
+      streak: step.streak,
+      prevStreak,
+      record: saved.celebrated,
+      roll: Math.random(),
+    });
+    let line = "";
+    if (kind) {
+      const drawn = takeCheer(queuesRef.current, kind);
+      queuesRef.current = drawn.queues;
+      line = drawn.phrase;
+    }
+    if (rankedUp(beforeBest, recordsRef.current.bestScore)) {
+      const title = rankAt(recordsRef.current.bestScore).name;
+      line = line ? `${line} Новое звание: ${title}.` : `Новое звание: ${title}!`;
+    }
+    if (line) {
+      const id = cheerIdRef.current + 1;
+      cheerIdRef.current = id;
+      setToast({ id, text: line });
+      window.setTimeout(() => {
+        setToast((current) => (current?.id === id ? null : current));
+      }, 2400);
+    }
     setFx(step.ok ? "ok" : "bad");
     const shownPick = cell && !matched ? cell : cellOk ? cell : null;
     pickedRef.current = shownPick;
@@ -1084,8 +1136,24 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   const ring = 2 * Math.PI * 15;
   const ringOffset = ring * (1 - blitzLeft / BLITZ_MS);
 
+  const standing = rankAt(records.bestScore);
+  const nextRank = standing.nextScore;
+
   return (
-    <div className="space-y-4">
+    <div className="relative space-y-4">
+      {toast ? (
+        <div
+          key={toast.id}
+          data-testid="matrix-cheer"
+          role="status"
+          className={cn(
+            "pointer-events-none absolute top-0 left-1/2 z-30 w-[min(100%,22rem)] -translate-x-1/2 rounded-2xl border border-[#ffe08a] bg-[#1c1408]/95 px-4 py-3 text-center text-sm text-[#fff6c8] shadow-lg",
+            !reduceMotion && "matrix-toast",
+          )}
+        >
+          {toast.text}
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-subtle">
@@ -1313,6 +1381,7 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
               className={cn(
                 "relative grid aspect-square w-full grid-cols-13 overflow-hidden rounded-md border border-[#34445d]",
                 fx === "bad" && !reduceMotion && "matrix-shake",
+                party && !reduceMotion && "matrix-party-shake",
               )}
               style={{ gridTemplateRows: "repeat(13, minmax(0, 1fr))" }}
               role="grid"
@@ -1400,6 +1469,9 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
               {fx === "bad" && !reduceMotion ? (
                 <div className="matrix-flash pointer-events-none absolute inset-0 z-[4] bg-[#d63636]" />
               ) : null}
+              {party && !reduceMotion ? (
+                <div className="matrix-gold-flash pointer-events-none absolute inset-0 z-[4] bg-[#ffe08a]" />
+              ) : null}
               {burst && !reduceMotion ? <Burst token={burstToken} kind={burst} /> : null}
             </div>
             <div className="mt-1 flex justify-between px-1 font-mono text-[10px] uppercase tracking-wider text-subtle">
@@ -1446,9 +1518,13 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
               <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-subtle">
                 Сессия
               </p>
-              <h3 className="mt-1 text-base font-medium">{summary.title}</h3>
+              <h3 className="mt-1 text-xl font-medium">{summary.title}</h3>
+              <p className="mt-3 text-center font-mono text-5xl text-fg">{summary.score}</p>
+              <p className="text-center text-sm text-muted">
+                Звание: {rankAt(Math.max(records.bestScore, summary.score)).name}
+              </p>
               {summary.fresh.score || summary.fresh.streak || summary.fresh.sprint ? (
-                <p className="mt-2 text-sm font-medium text-ok">Новый рекорд!</p>
+                <p className="mt-2 text-center text-lg font-medium text-ok">Новый рекорд!</p>
               ) : null}
               <dl className="mt-3 grid grid-cols-2 gap-2 text-sm">
                 <div className="rounded-lg bg-surface-2 px-3 py-2">
@@ -1543,12 +1619,12 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
               <>
                 <p className="text-xs text-muted">{spot ? spot.line : KIND[question.hand.type]}</p>
                 <div
-                  className="mt-3 flex items-center justify-center gap-3"
+                  className="mt-3 flex items-center justify-center gap-2"
                   aria-label={question.hand.label}
                   data-testid="matrix-hand"
                 >
-                  <PipCard card={question.cards[0]} tilt={-8} small />
-                  <PipCard card={question.cards[1]} tilt={7} small />
+                  <PipCard card={question.cards[0]} tilt={-5} hero />
+                  <PipCard card={question.cards[1]} tilt={5} hero />
                 </div>
                 {blitzActive ? (
                   <div className="mx-auto mt-3 flex max-w-[240px] items-center gap-2">
@@ -1669,6 +1745,22 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
             </section>
           ) : null}
 
+          <section className="rounded-2xl border border-border bg-surface px-4 py-3 text-center">
+            <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-subtle">
+              {standing.name}
+              {nextRank != null ? ` · до следующего ${nextRank - records.bestScore}` : ""}
+            </p>
+            <p
+              key={score}
+              data-testid="matrix-score"
+              className={cn(
+                "font-mono text-4xl text-fg",
+                score > 0 && !reduceMotion && "matrix-score-pop",
+              )}
+            >
+              {score}
+            </p>
+          </section>
           <section className="grid grid-cols-3 gap-px overflow-hidden rounded-2xl border border-border bg-border">
             {(
               [
