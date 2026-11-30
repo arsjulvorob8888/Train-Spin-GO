@@ -12,6 +12,7 @@ import { EquityHintLine, EquitySheet } from "@/components/spin-drill/equity-shee
 import { EquityDrill } from "@/components/spin-drill/equity-drill";
 import { PotOddsDrill } from "@/components/spin-drill/pot-odds-drill";
 import { PostflopLesson } from "@/components/spin-drill/postflop-lesson";
+import { MatrixNav } from "@/components/spin-drill/matrix-nav";
 import { RangeExperiment } from "@/components/spin-drill/range-experiment";
 import { RpgWorld } from "@/components/spin-drill/rpg-world";
 import { SimLab } from "@/components/spin-drill/sim-lab";
@@ -60,7 +61,7 @@ import { hotCode } from "@/lib/spin-drill/hotkey";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-export type Tab = "practice" | "strategy" | "table" | "experiment" | "sim" | "hands" | "math" | "stats" | "journal" | "craft" | "sources" | "mtt" | "rpg";
+export type Tab = "practice" | "strategy" | "table" | "experiment" | "sim" | "hands" | "math" | "stats" | "journal" | "craft" | "sources" | "mtt" | "rpg" | "matrix";
 export type AppPane = "lesson" | "anchors" | "drill";
 
 const KEYS: Record<string, MixAction> = {
@@ -688,7 +689,7 @@ export function SpinApp({ tab, pane, mode }: { tab: Tab; pane: AppPane; mode: "s
     if (!params.has("tab")) {
       const saved = localStorage.getItem("spin-open-tab");
       const savedPane = localStorage.getItem("spin-open-pane");
-      const tabs: Tab[] = ["practice", "strategy", "mtt", "experiment", "rpg", "sim", "hands", "math", "journal", "craft", "sources"];
+      const tabs: Tab[] = ["practice", "strategy", "mtt", "experiment", "rpg", "matrix", "sim", "hands", "math", "journal", "craft", "sources"];
       const nextPane: AppPane = savedPane === "anchors" || savedPane === "drill" ? savedPane : "lesson";
       const keep = savedMode === "mtt" ? "mtt" : mode;
       if (saved === "table" || saved === "stats") {
@@ -1104,6 +1105,8 @@ export function SpinApp({ tab, pane, mode }: { tab: Tab; pane: AppPane; mode: "s
                 ? "Комбинации"
                  : tab === "rpg"
                   ? "RANGE QUEST"
+                  : tab === "matrix"
+                  ? "Матрица"
                   : tab === "experiment"
                   ? "GAME"
                   : tab === "sim"
@@ -1137,16 +1140,17 @@ export function SpinApp({ tab, pane, mode }: { tab: Tab; pane: AppPane; mode: "s
                 setTab(t.id);
                 if (t.id === "practice" && !current) deal();
               }}
-              className={cn("h-11 rounded-md px-3 text-sm", tab === t.id ? "bg-surface-2 text-fg" : "text-muted")}
+              className={cn("h-11 rounded-md px-3 text-sm", tab === t.id || (t.id === "experiment" && tab === "matrix") ? "bg-surface-2 text-fg" : "text-muted")}
             >
               {t.label}
             </button>
           ))}
         </nav>
-        {(tab === "experiment" || tab === "rpg") && (
+        {(tab === "experiment" || tab === "rpg" || tab === "matrix") && (
           <div className="flex w-full items-center gap-2 border-t border-border pt-2">
             <span className="mr-2 font-mono text-[10px] tracking-widest text-muted">GAME</span>
             <button type="button" onClick={() => setTab("experiment")} className={cn("rounded-md px-3 py-1.5 text-xs", tab === "experiment" ? "bg-surface-2 text-fg" : "text-muted hover:text-fg")}>Тренировка</button>
+            <button type="button" onClick={() => setTab("matrix")} className={cn("rounded-md px-3 py-1.5 text-xs", tab === "matrix" ? "bg-surface-2 text-fg" : "text-muted hover:text-fg")}>Матрица</button>
             <button type="button" onClick={() => setTab("rpg")} className={cn("rounded-md px-3 py-1.5 text-xs", tab === "rpg" ? "bg-amber-950/50 text-amber-200" : "text-muted hover:text-fg")}>⚔ RPG</button>
           </div>
         )}
@@ -1255,9 +1259,10 @@ export function SpinApp({ tab, pane, mode }: { tab: Tab; pane: AppPane; mode: "s
           </>
         )}
 
-        {(tab === "experiment" || tab === "rpg") && (
+        {(tab === "experiment" || tab === "rpg" || tab === "matrix") && (
           <div className="mb-4 flex gap-2 border-b border-border pb-3">
             <button type="button" onClick={() => setTab("experiment")} className={cn("rounded-md px-4 py-2 text-sm", tab === "experiment" ? "bg-surface-2 text-fg" : "text-muted")}>GAME</button>
+            <button type="button" onClick={() => setTab("matrix")} className={cn("rounded-md px-4 py-2 text-sm", tab === "matrix" ? "bg-surface-2 text-fg" : "text-muted")}>Матрица</button>
             <button type="button" onClick={() => setTab("rpg")} className={cn("rounded-md px-4 py-2 text-sm", tab === "rpg" ? "bg-surface-2 text-fg" : "text-muted")}>⚔ RPG</button>
           </div>
         )}
@@ -1273,6 +1278,7 @@ export function SpinApp({ tab, pane, mode }: { tab: Tab; pane: AppPane; mode: "s
           />
         )}
         {tab === "rpg" && <RpgWorld onStartMission={startRpgMission} />}
+        {tab === "matrix" && <MatrixNav live={live} />}
         {tab === "sim" && <SimLab chartBb={chartBb} focusSpot={spot.id} focusRange={range} live={live} />}
         {tab === "journal" && <JournalPanel />}
         {tab === "craft" && <CraftTable />}

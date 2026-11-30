@@ -466,3 +466,42 @@
 .chart-fx {
   animation: chart-fx 1.35s ease forwards;
 }
+
+.matrix-laser-draw {
+  stroke-dashoffset: var(--laser-len);
+  animation: matrix-laser-draw 0.72s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.matrix-laser-tip {
+  opacity: 0;
+  animation: matrix-laser-tip 0.18s linear forwards;
+}
+
+.matrix-laser-cell {
+  animation: matrix-laser-cell 0.45s ease-out both;
+}
+
+@keyframes matrix-laser-draw {
+  from { stroke-dashoffset: var(--laser-len); }
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes matrix-laser-tip {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes matrix-laser-cell {
+  0% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .matrix-laser-draw,
+  .matrix-laser-tip,
+  .matrix-laser-cell {
+    animation: none;
+    opacity: 1;
+    stroke-dashoffset: 0;
+  }
+}
