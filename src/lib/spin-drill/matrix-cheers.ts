@@ -228,10 +228,8 @@ export const CHEER_POOLS: Record<CheerKind, readonly string[]> = {
   ],
 };
 
-/** Обычный верный ответ хвалим редко, чтобы не заспамить. */
-export const REGULAR_CHEER_RATE = 0.22;
-/** Поддержка после сорванной серии, не после каждого холодного промаха. */
-export const SUPPORT_CHEER_RATE = 0.5;
+/** Обычный верный ответ: примерно каждый второй-третий. Серия и ошибка — всегда. */
+export const REGULAR_CHEER_RATE = 0.4;
 
 export const RANK_LADDER = [
   { score: 0, name: "Новичок" },
@@ -286,7 +284,7 @@ export function cheerKind(input: {
   if (input.ok && input.record) return "record";
   if (input.ok && isStreakMilestone(input.streak)) return "streak";
   if (input.ok && input.roll < REGULAR_CHEER_RATE) return "regular";
-  if (!input.ok && input.prevStreak >= 2 && input.roll < SUPPORT_CHEER_RATE) return "support";
+  if (!input.ok) return "support";
   return null;
 }
 
