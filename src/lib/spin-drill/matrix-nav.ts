@@ -145,6 +145,32 @@ export function parseSpotKey(key: string): { id: string; bb: number } | null {
   return { id, bb };
 }
 
+/**
+ * Which selected spot the range overlay paints.
+ * A pin wins while that spot is still selected. Otherwise follow the question,
+ * then the first selected spot.
+ */
+export function previewSpotKey(
+  picks: { id: string; bb: number }[],
+  questionKey: string | null,
+  pinnedKey: string | null,
+): string | null {
+  const keys = picks.map((pick) => spotKey(pick.id, pick.bb));
+  if (pinnedKey && keys.includes(pinnedKey)) return pinnedKey;
+  if (questionKey && keys.includes(questionKey)) return questionKey;
+  return keys[0] ?? null;
+}
+
+/** Paint key for a mix slice. Call becomes limp or check when that is the spot's label. */
+export type RangePaint = "fold" | "call" | "limp" | "check" | "raise" | "allin";
+
+export function rangePaint(action: "fold" | "call" | "raise" | "allin", callLabel: string): RangePaint {
+  if (action !== "call") return action;
+  if (callLabel.startsWith("Limp")) return "limp";
+  if (callLabel.startsWith("Check")) return "check";
+  return "call";
+}
+
 /** Replace a pending repeat of the same hand in the same spot, then wait `delay` draws. */
 export function scheduleRepeat(
   queue: RepeatItem[],

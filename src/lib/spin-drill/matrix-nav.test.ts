@@ -6,6 +6,8 @@ import {
   handsMatching,
   laserPlan,
   matrixHand,
+  previewSpotKey,
+  rangePaint,
   scheduleRepeat,
   scoreAnswer,
   zoneOf,
@@ -95,6 +97,27 @@ test("72o lasers run down from 77 and left from 22", () => {
     to: { row: 12, col: 7 },
     fromLabel: "22",
   });
+});
+
+test("range preview follows the question unless another selected spot is pinned", () => {
+  const picks = [
+    { id: "btn", bb: 15 },
+    { id: "sb_fold", bb: 15 },
+  ];
+  assert.equal(previewSpotKey(picks, "btn@15", null), "btn@15");
+  assert.equal(previewSpotKey(picks, "btn@15", "sb_fold@15"), "sb_fold@15");
+  assert.equal(previewSpotKey(picks, "btn@15", "hu_sb@10"), "btn@15");
+  assert.equal(previewSpotKey(picks, "missing@8", null), "btn@15");
+  assert.equal(previewSpotKey([], "btn@15", "btn@15"), null);
+});
+
+test("call paint follows the spot label for limp and check", () => {
+  assert.equal(rangePaint("raise", "Call"), "raise");
+  assert.equal(rangePaint("call", "Call"), "call");
+  assert.equal(rangePaint("call", "Limp"), "limp");
+  assert.equal(rangePaint("call", "Check|FOLD"), "check");
+  assert.equal(rangePaint("fold", "Limp"), "fold");
+  assert.equal(rangePaint("allin", "Call"), "allin");
 });
 
 test("a pocket pair is the cell itself, with no cross beams", () => {
