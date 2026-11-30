@@ -614,11 +614,22 @@
 
 .matrix-cheer-pop { animation: matrix-cheer-pop 0.45s cubic-bezier(0.16, 1.45, 0.3, 1); }
 
+@keyframes matrix-nightmare-board {
+  0% { transform: translate(0, 0) rotate(0deg) scale(1); }
+  20% { transform: translate(14px, 6px) rotate(1.6deg) scale(0.96); }
+  40% { transform: translate(-10px, 8px) rotate(-1.5deg) scale(1.04); }
+  58%, 74% { transform: translate(8px, -5px) rotate(1deg) scale(-0.97, 0.97); }
+  100% { transform: translate(0, 0) rotate(0deg) scale(1); }
+}
+
+.matrix-nightmare-board { animation: matrix-nightmare-board 9s ease-in-out infinite; }
+
 @media (prefers-reduced-motion: reduce) {
   .matrix-party-shake,
   .matrix-gold-flash,
   .matrix-score-pop,
-  .matrix-cheer-pop {
+  .matrix-cheer-pop,
+  .matrix-nightmare-board {
     animation: none;
   }
 

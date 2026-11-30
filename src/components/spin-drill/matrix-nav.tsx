@@ -76,17 +76,25 @@ import {
 import {
   CAMPAIGN,
   CAMPAIGN_KEY,
-  applyClear,
   canStart,
   failText,
   formatClock,
-  freshCampaign,
+  applyTrack,
+  chargedElapsed,
+  championTitle,
+  difficultyBlurb,
+  difficultyTitle,
+  freshBook,
+  hazardsFor,
   judgeLevel,
   levelById,
-  parseCampaign,
+  motionHazards,
+  parseBook,
   passText,
   totalStars,
-  type CampaignSave,
+  tuneLevel,
+  type CampaignBook,
+  type Difficulty,
   type LoseReason,
 } from "@/lib/spin-drill/matrix-campaign";
 import { cn } from "@/lib/utils";
@@ -326,7 +334,7 @@ const PACES: { id: Pace; label: string }[] = [
   { id: "sprint", label: "Спринт 60 с" },
 ];
 
-type CampScreen = null | "pick" | "play" | "fail" | "champion";
+type CampScreen = null | "difficulty" | "pick" | "play" | "fail" | "champion";
 
 type Summary = {
   pace: Pace;
@@ -610,14 +618,23 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
     text: string;
     kind: "regular" | "streak" | "record" | "support";
   } | null>(null);
-  const [camp, setCamp] = useState<CampaignSave>(freshCampaign);
+  const [book, setBook] = useState<CampaignBook>(freshBook);
+  const [difficulty, setDifficulty] = useState<Difficulty>("normal");
+  const [campMisses, setCampMisses] = useState(0);
+  const [hintLie, setHintLie] = useState(false);
+  const [dimBoard, setDimBoard] = useState(false);
+  const [falseFlash, setFalseFlash] = useState(false);
   const [campScreen, setCampScreen] = useState<CampScreen>(null);
   const [campLevelId, setCampLevelId] = useState<number | null>(null);
   const [campStart, setCampStart] = useState(0);
   const [fail, setFail] = useState<{ reason: LoseReason; phrase: string; levelId: number } | null>(
     null,
   );
-  const [finale, setFinale] = useState<{ stars: number; score: number } | null>(null);
+  const [finale, setFinale] = useState<{
+    stars: number;
+    score: number;
+    title: string;
+  } | null>(null);
 
   const modeRef = useRef(mode);
   const filterRef = useRef(filter);
@@ -648,7 +665,9 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   const queuesRef = useRef<CheerQueues>(emptyQueues());
   const cheerIdRef = useRef(0);
   const partyTimerRef = useRef<number | null>(null);
-  const campRef = useRef<CampaignSave>(freshCampaign());
+  const campaignRef = useRef<CampaignBook>(freshBook());
+  const difficultyRef = useRef<Difficulty>("normal");
+  const campMissesRef = useRef(0);
   const campScreenRef = useRef<CampScreen>(null);
   const campLevelRef = useRef<number | null>(null);
   const campStartRef = useRef(0);
@@ -691,6 +710,7 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
     if (summaryRef.current) return;
     if (
       campScreenRef.current === "pick" ||
+      campScreenRef.current === "difficulty" ||
       campScreenRef.current === "fail" ||
       campScreenRef.current === "champion"
     )
@@ -918,17 +938,25 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
     setShot((value) => value + 1);
     setPhase("done");
     if (campScreenRef.current === "play") {
-      const level = levelById(campLevelRef.current ?? 0);
+      const base = levelById(campLevelRef.current ?? 0);
+      const level = base ? tuneLevel(base, difficultyRef.current) : null;
       if (level) {
         if (!step.ok) {
           livesRef.current = nextLives(livesRef.current, false);
           setLives(livesRef.current);
+          campMissesRef.current += 1;
+          setCampMisses(campMissesRef.current);
         }
         const judged = judgeLevel(level, {
           correct: correctRef.current,
           solved: solvedRef.current,
           lives: livesRef.current,
-          elapsedMs: Date.now() - campStartRef.current,
+          elapsedMs: chargedElapsed(
+            Date.now() - campStartRef.current,
+            campMissesRef.current,
+            level.levelMs,
+            difficultyRef.current,
+          ),
         });
         if (judged.outcome === "win") {
           winLevel(judged.stars);
@@ -953,6 +981,7 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   function chooseCell(hand: MatrixHand) {
     if (
       campScreenRef.current === "pick" ||
+      campScreenRef.current === "difficulty" ||
       campScreenRef.current === "fail" ||
       campScreenRef.current === "champion"
     )
@@ -989,11 +1018,11 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
     setFilter("all");
   }
 
-  function writeCampaign(save: CampaignSave) {
-    campRef.current = save;
-    setCamp(save);
+  function writeBook(next: CampaignBook) {
+    campaignRef.current = next;
+    setBook(next);
     try {
-      localStorage.setItem(CAMPAIGN_KEY, JSON.stringify(save));
+      localStorage.setItem(CAMPAIGN_KEY, JSON.stringify(next));
     } catch {
       // Прогресс остаётся на экране.
     }
@@ -1009,8 +1038,10 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   }
 
   function beginLevel(id: number, resetScore: boolean) {
-    const level = levelById(id);
-    if (!level || !canStart(campRef.current, id)) return;
+    const base = levelById(id);
+    const level = base ? tuneLevel(base, difficultyRef.current) : null;
+    const track = campaignRef.current.tracks[difficultyRef.current];
+    if (!level || !canStart(track, id)) return;
     clearAdvance();
     summaryRef.current = null;
     setSummary(null);
@@ -1033,6 +1064,8 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
       setScore(0);
     }
     setStats((prev) => ({ correct: 0, solved: 0, streak: 0, best: prev.best }));
+    campMissesRef.current = 0;
+    setCampMisses(0);
     campLevelRef.current = id;
     setCampLevelId(id);
     campStartRef.current = Date.now();
@@ -1046,16 +1079,21 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   function winLevel(stars: 1 | 2 | 3) {
     if (campScreenRef.current !== "play") return;
     const id = campLevelRef.current ?? 0;
-    const next = applyClear(campRef.current, id, stars);
-    writeCampaign(next);
+    const next = applyTrack(campaignRef.current, difficultyRef.current, id, stars);
+    writeBook(next);
+    const track = next.tracks[difficultyRef.current];
     if (!reduceMotionRef.current) popBurst("party");
     const marks = "★★★".slice(0, stars) + "☆☆☆".slice(stars);
     showLine(`Уровень пройден! ${marks}`, "streak");
     const last = CAMPAIGN[CAMPAIGN.length - 1]?.id ?? id;
-    if (next.cleared && id === last) {
+    if (track.cleared && id === last) {
       if (soundRef.current) playMatrixCue("level", 20);
       if (!reduceMotionRef.current) popBurst("record");
-      setFinale({ stars: totalStars(next), score: scoreRef.current });
+      setFinale({
+        stars: totalStars(track),
+        score: scoreRef.current,
+        title: championTitle(difficultyRef.current),
+      });
       campScreenRef.current = "champion";
       setCampScreen("champion");
       return;
@@ -1085,15 +1123,8 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
     setPace("off");
     trainingRef.current = false;
     setTraining(false);
-    if (campRef.current.cleared) {
-      setFinale({ stars: totalStars(campRef.current), score: recordsRef.current.bestScore });
-      campScreenRef.current = "champion";
-      setCampScreen("champion");
-      if (!reduceMotionRef.current) popBurst("party");
-      return;
-    }
-    campScreenRef.current = "pick";
-    setCampScreen("pick");
+    campScreenRef.current = "difficulty";
+    setCampScreen("difficulty");
   }
 
   function choosePace(next: Pace) {
@@ -1156,7 +1187,7 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
     };
     recordsRef.current = merged;
     setRecords(merged);
-    const storedCampaign = parseCampaign(
+    const storedBook = parseBook(
       (() => {
         try {
           return localStorage.getItem(CAMPAIGN_KEY);
@@ -1165,8 +1196,10 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
         }
       })(),
     );
-    campRef.current = storedCampaign;
-    setCamp(storedCampaign);
+    campaignRef.current = storedBook;
+    difficultyRef.current = storedBook.current;
+    setBook(storedBook);
+    setDifficulty(storedBook.current);
     const saved = readSpots();
     setSpots(saved);
     spotsRef.current = saved;
@@ -1213,9 +1246,12 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   }, []);
 
   useEffect(() => {
+    const baseLimit = levelById(campLevelId ?? 0);
     const handLimit =
       campScreen === "play"
-        ? (levelById(campLevelId ?? 0)?.handMs ?? 0)
+        ? baseLimit
+          ? tuneLevel(baseLimit, difficulty).handMs
+          : 0
         : pace === "blitz"
           ? BLITZ_MS
           : 0;
@@ -1235,14 +1271,43 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
       setClock(Date.now());
     }, 100);
     return () => window.clearInterval(id);
-  }, [pace, phase, question, summary, campScreen, campLevelId]);
+  }, [pace, phase, question, summary, campScreen, campLevelId, difficulty]);
+
+  useEffect(() => {
+    if (campScreen !== "play" || campLevelId == null) return;
+    const hazards = hazardsFor(difficulty, campLevelId);
+    if (
+      !hazards.includes("hint-flicker") &&
+      !hazards.includes("board-dim") &&
+      !hazards.includes("false-flash")
+    )
+      return;
+    const id = window.setInterval(() => {
+      const tick = Date.now();
+      setHintLie(hazards.includes("hint-flicker") && tick % 3400 < 450);
+      setDimBoard(hazards.includes("board-dim") && tick % 4200 < 550);
+      setFalseFlash(hazards.includes("false-flash") && tick % 5100 < 320);
+    }, 200);
+    return () => {
+      window.clearInterval(id);
+      setHintLie(false);
+      setDimBoard(false);
+      setFalseFlash(false);
+    };
+  }, [campScreen, campLevelId, difficulty]);
 
   useEffect(() => {
     if (campScreen !== "play") return;
     const id = window.setInterval(() => {
-      const level = levelById(campLevelRef.current ?? 0);
+      const base = levelById(campLevelRef.current ?? 0);
+      const level = base ? tuneLevel(base, difficultyRef.current) : null;
       if (!level || campScreenRef.current !== "play") return;
-      const elapsed = Date.now() - campStartRef.current;
+      const elapsed = chargedElapsed(
+        Date.now() - campStartRef.current,
+        campMissesRef.current,
+        level.levelMs,
+        difficultyRef.current,
+      );
       if (elapsed >= level.levelMs) {
         window.clearInterval(id);
         failLevelRef.current("time");
@@ -1358,7 +1423,13 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
     }
   }
 
-  const activeLevel = campScreen === "play" ? levelById(campLevelId ?? 0) : null;
+  const activeBase = campScreen === "play" ? levelById(campLevelId ?? 0) : null;
+  const activeLevel = activeBase ? tuneLevel(activeBase, difficulty) : null;
+  const playHazards = activeLevel ? hazardsFor(difficulty, activeLevel.id) : [];
+  const boardMoves = !reduceMotion && motionHazards(playHazards).length > 0;
+  const levelElapsed = activeLevel
+    ? chargedElapsed(Math.max(0, clock - campStart), campMisses, activeLevel.levelMs, difficulty)
+    : 0;
   const handLimit = activeLevel?.handMs ?? BLITZ_MS;
   const blitzActive =
     (pace === "blitz" || campScreen === "play") &&
@@ -1487,7 +1558,9 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
         </p>
       ) : null}
 
-      {campScreen === "pick" || campScreen === "champion" ? null : campScreen === "play" ? (
+      {campScreen === "pick" ||
+      campScreen === "champion" ||
+      campScreen === "difficulty" ? null : campScreen === "play" ? (
         <p className="text-sm text-muted">Набор рук на этом уровне зафиксирован.</p>
       ) : mode === "free" ? (
         <div className="flex flex-wrap items-center gap-2">
@@ -1622,7 +1695,7 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
             🏆
           </p>
           <h2 className="mt-2 text-3xl font-bold sm:text-4xl">Игра пройдена!</h2>
-          <p className="mt-2 text-lg font-medium">Звание: Чемпион</p>
+          <p className="mt-2 text-lg font-medium">Звание: {finale.title}</p>
           <p className="mt-3 font-mono text-4xl font-bold">{finale.stars} ★</p>
           <p className="mt-1 text-base">Очки {finale.score}</p>
           <button
@@ -1637,19 +1710,78 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
           </button>
         </section>
       ) : null}
-      {campScreen === "pick" ? (
-        <section data-testid="matrix-levels" className="space-y-3">
+      {campScreen === "difficulty" ? (
+        <section data-testid="matrix-difficulties" className="space-y-3">
           <div>
             <h2 className="text-lg font-medium">Прохождение</h2>
             <p className="mt-1 text-sm text-muted">
-              Шесть уровней. Звёзды и открытые ступени остаются в браузере.
-              {camp.cleared ? " Игра уже пройдена." : ""}
+              У каждой сложности свой прогресс, свои звёзды и своя отметка «пройдено».
             </p>
           </div>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {(["normal", "hard", "insane", "nightmare"] as const).map((id) => {
+              const track = book.tracks[id];
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  data-testid={`matrix-diff-${id}`}
+                  onClick={() => {
+                    difficultyRef.current = id;
+                    setDifficulty(id);
+                    const next = { ...campaignRef.current, current: id };
+                    writeBook(next);
+                    campScreenRef.current = "pick";
+                    setCampScreen("pick");
+                  }}
+                  className="w-full rounded-2xl border border-border bg-surface p-4 text-left"
+                >
+                  <span className="flex flex-wrap items-baseline justify-between gap-2">
+                    <b className="text-base font-medium">{difficultyTitle(id)}</b>
+                    <span className="font-mono text-sm text-[#e0a106]">
+                      {track.cleared ? "Пройдено" : `${totalStars(track)} ★`}
+                    </span>
+                  </span>
+                  <span className="mt-1 block text-sm text-muted">{difficultyBlurb(id)}</span>
+                  {id === "insane" || id === "nightmare" ? (
+                    <span className="mt-1 block text-xs text-muted">
+                      Если в системе включено уменьшение движения, доска не двигается. Остальные
+                      помехи остаются.
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
+      {campScreen === "pick" ? (
+        <section data-testid="matrix-levels" className="space-y-3">
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <div>
+              <h2 className="text-lg font-medium">Прохождение · {difficultyTitle(difficulty)}</h2>
+              <p className="mt-1 text-sm text-muted">
+                {difficultyBlurb(difficulty)}
+                {book.tracks[difficulty].cleared ? " Эта сложность уже пройдена." : ""}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                campScreenRef.current = "difficulty";
+                setCampScreen("difficulty");
+              }}
+              className="h-11 rounded-lg border border-border px-3 text-sm"
+            >
+              Сложности
+            </button>
+          </div>
           <div className="grid gap-2">
-            {CAMPAIGN.map((level) => {
-              const open = canStart(camp, level.id);
-              const got = camp.stars[level.id] ?? 0;
+            {CAMPAIGN.map((base) => {
+              const level = tuneLevel(base, difficulty);
+              const track = book.tracks[difficulty];
+              const open = canStart(track, level.id);
+              const got = track.stars[level.id] ?? 0;
               return (
                 <button
                   key={level.id}
@@ -1712,7 +1844,7 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
           </button>
         </section>
       ) : null}
-      {campScreen === "pick" || campScreen === "champion" ? null : (
+      {campScreen === "pick" || campScreen === "champion" || campScreen === "difficulty" ? null : (
         <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
           <section className="order-2 rounded-2xl border border-border bg-surface p-3 sm:p-4 lg:order-1">
             <div className="relative mx-auto w-full max-w-[720px]">
@@ -1721,6 +1853,7 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
                   "relative grid aspect-square w-full grid-cols-13 overflow-hidden rounded-md border border-[#34445d]",
                   fx === "bad" && !reduceMotion && "matrix-shake",
                   party && !reduceMotion && "matrix-party-shake",
+                  boardMoves && "matrix-nightmare-board",
                 )}
                 style={{ gridTemplateRows: "repeat(13, minmax(0, 1fr))" }}
                 role="grid"
@@ -1749,7 +1882,7 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
                       onClick={() => chooseCell(hand)}
                       className={cn(
                         "relative h-full w-full min-h-0 min-w-0 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.55)]",
-                        TONE[tone],
+                        playHazards.includes("hide-zones") ? "bg-[#2c3344]" : TONE[tone],
                         dim
                           ? "pointer-events-none cursor-default opacity-20"
                           : phase === "ask" && "hover:brightness-110",
@@ -1812,6 +1945,12 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
                   <div className="matrix-gold-flash pointer-events-none absolute inset-0 z-[4] bg-[#ffe08a]" />
                 ) : null}
                 {burst && !reduceMotion ? <Burst token={burstToken} kind={burst} /> : null}
+                {dimBoard ? (
+                  <div className="pointer-events-none absolute inset-y-0 left-0 z-[4] w-[46%] bg-[#07080c]/70" />
+                ) : null}
+                {falseFlash ? (
+                  <div className="pointer-events-none absolute inset-0 z-[4] bg-[#ffe08a]/45" />
+                ) : null}
               </div>
               <div className="mt-1 flex justify-between px-1 font-mono text-[10px] uppercase tracking-wider text-subtle">
                 <span>Старше</span>
@@ -1844,7 +1983,9 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
                 ? shownRange && spot && parsed
                   ? `На матрице ${spot.title} · ${parsed.bb}bb, спот этого вопроса. Рамка клетки — зона, заливка — действие.`
                   : "Сначала клетка, затем действие. Лучи к верной клетке появляются после обоих шагов."
-                : "Над диагональю — одномастные, под ней — разномастные. Пары стоят на диагонали."}
+                : hintLie
+                  ? "Подсказка врёт: диагональ — не пары, зоны перепутаны. Не верь секунду."
+                  : "Над диагональю — одномастные, под ней — разномастные. Пары стоят на диагонали."}
             </p>
             <div
               data-testid="matrix-cheer"
@@ -1892,15 +2033,22 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
                 className="rounded-2xl border border-border bg-surface p-3"
               >
                 <p className="text-sm font-medium">
-                  Уровень {activeLevel.id}. {activeLevel.title}
+                  {difficultyTitle(difficulty)} · Уровень {activeLevel.id}. {activeLevel.title}
                 </p>
                 <p className="mt-1 font-mono text-lg">
                   Верно {stats.correct} из {activeLevel.need}
                 </p>
                 <p className="text-sm text-muted">
                   Жизни {lives} из {activeLevel.lives} · уровень{" "}
-                  {formatClock(remainingMs(clock - campStart, activeLevel.levelMs))}
+                  {formatClock(remainingMs(levelElapsed, activeLevel.levelMs))}
                 </p>
+                {playHazards.length > 0 ? (
+                  <p className="mt-1 text-xs text-muted">
+                    {boardMoves
+                      ? "Доска мешает: плывёт, качается, иногда зеркало."
+                      : "Движение доски выключено. Остальные помехи на месте."}
+                  </p>
+                ) : null}
                 <p className="mt-1 text-xs text-muted">{passText(activeLevel)}</p>
               </section>
             ) : null}

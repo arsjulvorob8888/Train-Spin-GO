@@ -12,6 +12,15 @@ import {
   passText,
   starsFor,
   totalStars,
+  tuneLevel,
+  missPenaltyMs,
+  chargedElapsed,
+  parseBook,
+  applyTrack,
+  DIFFICULTIES,
+  championTitle,
+  hazardsFor,
+  motionHazards,
 } from "./matrix-campaign.ts";
 
 const play = { correct: 1, solved: 1, lives: 3, elapsedMs: 1000 };
@@ -96,4 +105,66 @@ test("часы уровня показывают минуты и секунды"
   assert.equal(formatClock(0), "0:00");
   assert.equal(formatClock(59_100), "1:00");
   assert.equal(formatClock(125_000), "2:05");
+});
+
+test("обычная сложность не меняет уровни, остальные жёстче по цепочке", () => {
+  const base = CAMPAIGN[0];
+  assert.deepEqual(tuneLevel(base, "normal"), base);
+  const hard = tuneLevel(base, "hard");
+  const insane = tuneLevel(base, "insane");
+  const nightmare = tuneLevel(base, "nightmare");
+  assert.ok(hard.handMs < base.handMs && hard.levelMs < base.levelMs);
+  assert.ok(hard.need > base.need && hard.lives < base.lives && hard.minAccuracy != null);
+  assert.ok(insane.handMs < hard.handMs && insane.need > hard.need);
+  assert.ok(nightmare.handMs < insane.handMs && nightmare.need > insane.need);
+  assert.ok((nightmare.minAccuracy ?? 0) >= (insane.minAccuracy ?? 0));
+  for (const level of CAMPAIGN.filter((item) => item.id >= 4)) {
+    assert.equal(tuneLevel(level, "nightmare").lives, 1);
+  }
+});
+
+test("на кошмаре ошибка съедает время, а конец уровня идёт быстрее", () => {
+  assert.equal(missPenaltyMs("normal"), 0);
+  assert.equal(missPenaltyMs("hard"), 0);
+  assert.equal(missPenaltyMs("insane"), 0);
+  assert.ok(missPenaltyMs("nightmare") >= 2000);
+  const levelMs = 100_000;
+  assert.equal(chargedElapsed(40_000, 2, levelMs, "hard"), 40_000);
+  assert.equal(chargedElapsed(40_000, 0, levelMs, "nightmare"), 40_000);
+  const rushed = chargedElapsed(levelMs, 0, levelMs, "nightmare");
+  assert.ok(rushed > levelMs);
+  const penalized = chargedElapsed(40_000, 2, levelMs, "nightmare");
+  assert.equal(penalized, 40_000 + 2 * missPenaltyMs("nightmare"));
+});
+
+test("прогресс сложностей раздельный, старое сохранение остаётся обычным", () => {
+  const legacy = JSON.stringify({ unlocked: 2, stars: { 1: 3 }, cleared: false });
+  const book = parseBook(legacy);
+  assert.equal(book.tracks.normal.unlocked, 2);
+  assert.equal(book.tracks.normal.stars[1], 3);
+  assert.equal(book.tracks.hard.unlocked, 1);
+  assert.equal(book.tracks.nightmare.cleared, false);
+  const next = applyTrack(book, "hard", 1, 2);
+  assert.equal(next.tracks.hard.unlocked, 2);
+  assert.equal(next.tracks.normal.unlocked, 2);
+  assert.equal(next.tracks.normal.stars[1], 3);
+  const titles = DIFFICULTIES.map((id) => championTitle(id));
+  assert.equal(new Set(titles).size, titles.length);
+  assert.match(championTitle("nightmare"), /Кошмар/);
+});
+
+test("помехи: безумная лёгкая, кошмар двигает доску и гасит зоны с середины", () => {
+  assert.deepEqual(hazardsFor("normal", 6), []);
+  assert.deepEqual(hazardsFor("hard", 6), []);
+  const insane = hazardsFor("insane", 1);
+  assert.ok(insane.includes("hint-flicker") && insane.includes("board-dim"));
+  assert.equal(insane.includes("drift"), false);
+  const early = hazardsFor("nightmare", 1);
+  const late = hazardsFor("nightmare", 3);
+  assert.ok(
+    early.includes("drift") && early.includes("time-penalty") && early.includes("rush-clock"),
+  );
+  assert.equal(early.includes("hide-zones"), false);
+  assert.ok(late.includes("hide-zones"));
+  assert.deepEqual(motionHazards(late).sort(), ["drift", "mirror", "pulse-scale", "wobble"]);
 });
