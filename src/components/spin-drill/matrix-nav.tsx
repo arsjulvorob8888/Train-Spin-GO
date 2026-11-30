@@ -1468,19 +1468,19 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
             {item.label}
           </button>
         ))}
-        <button
-          type="button"
-          data-testid="matrix-campaign"
-          aria-pressed={campScreen != null}
-          onClick={openCampaign}
-          className={cn(
-            "h-11 rounded-full border px-3 text-sm",
-            campScreen ? "border-fg bg-fg text-bg" : "border-border bg-surface-2 text-muted",
-          )}
-        >
-          Прохождение
-        </button>
       </div>
+      <button
+        type="button"
+        data-testid="matrix-campaign"
+        aria-pressed={campScreen != null}
+        onClick={openCampaign}
+        className={cn(
+          "h-12 w-full rounded-xl text-base font-bold sm:w-auto sm:px-6",
+          campScreen ? "bg-fg text-bg" : "bg-[#f0c14a] text-[#1c1408]",
+        )}
+      >
+        Играть в прохождение
+      </button>
       {training ? (
         <p className="text-sm text-muted">
           Тренируем ошибки: эти руки выпадают чаще, пока дважды подряд не закроешь их верно.
