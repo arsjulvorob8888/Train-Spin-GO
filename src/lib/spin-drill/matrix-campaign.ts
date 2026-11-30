@@ -198,3 +198,181 @@ export function parseCampaign(raw: string | null): CampaignSave {
 }
 
 export const CAMPAIGN_KEY = "matrix-campaign";
+
+export const DIFFICULTIES = ["normal", "hard", "insane", "nightmare"] as const;
+export type Difficulty = (typeof DIFFICULTIES)[number];
+
+export type Hazard =
+  | "hint-flicker"
+  | "board-dim"
+  | "drift"
+  | "wobble"
+  | "mirror"
+  | "pulse-scale"
+  | "false-flash"
+  | "hide-zones"
+  | "rush-clock"
+  | "time-penalty";
+
+const MOTION: readonly Hazard[] = ["drift", "wobble", "mirror", "pulse-scale"];
+
+export const NIGHTMARE_MISS_PENALTY_MS = 2500;
+
+export function tuneLevel(base: LevelDef, difficulty: Difficulty): LevelDef {
+  if (difficulty === "normal") return { ...base };
+  const spec =
+    difficulty === "hard"
+      ? { hand: 0.75, level: 0.8, need: 2, lifeCut: 1, accBase: 55, accAdd: 10 }
+      : difficulty === "insane"
+        ? { hand: 0.6, level: 0.65, need: 4, lifeCut: 2, accBase: 70, accAdd: 15 }
+        : { hand: 0.5, level: 0.55, need: 6, lifeCut: 2, accBase: 80, accAdd: 15 };
+  const handMs = Math.max(2500, Math.round((base.handMs * spec.hand) / 100) * 100);
+  const levelMs = Math.max(20_000, Math.round((base.levelMs * spec.level) / 1000) * 1000);
+  let lives = Math.max(1, base.lives - spec.lifeCut);
+  if (difficulty === "nightmare" && base.id >= 4) lives = 1;
+  const minAccuracy =
+    base.minAccuracy == null ? spec.accBase : Math.min(95, base.minAccuracy + spec.accAdd);
+  return { ...base, handMs, levelMs, need: base.need + spec.need, lives, minAccuracy };
+}
+
+export function missPenaltyMs(difficulty: Difficulty): number {
+  return difficulty === "nightmare" ? NIGHTMARE_MISS_PENALTY_MS : 0;
+}
+
+/** На кошмаре последние 30% уровня идут в 1.6 раза быстрее. */
+export function effectiveElapsed(realMs: number, levelMs: number, difficulty: Difficulty): number {
+  if (difficulty !== "nightmare" || levelMs <= 0) return Math.max(0, realMs);
+  const rushFrom = levelMs * 0.7;
+  if (realMs <= rushFrom) return realMs;
+  return rushFrom + (realMs - rushFrom) * 1.6;
+}
+
+export function chargedElapsed(
+  realMs: number,
+  misses: number,
+  levelMs: number,
+  difficulty: Difficulty,
+): number {
+  return (
+    effectiveElapsed(realMs, levelMs, difficulty) + Math.max(0, misses) * missPenaltyMs(difficulty)
+  );
+}
+
+export type CampaignBook = {
+  version: 2;
+  current: Difficulty;
+  tracks: Record<Difficulty, CampaignSave>;
+};
+
+export function freshBook(): CampaignBook {
+  return {
+    version: 2,
+    current: "normal",
+    tracks: {
+      normal: freshCampaign(),
+      hard: freshCampaign(),
+      insane: freshCampaign(),
+      nightmare: freshCampaign(),
+    },
+  };
+}
+
+export function parseBook(raw: string | null): CampaignBook {
+  const empty = freshBook();
+  if (!raw) return empty;
+  try {
+    const data = JSON.parse(raw) as {
+      version?: number;
+      current?: string;
+      tracks?: Partial<Record<Difficulty, CampaignSave>>;
+      unlocked?: number;
+    };
+    if (data && data.version === 2 && data.tracks) {
+      const tracks = { ...empty.tracks };
+      for (const id of DIFFICULTIES) {
+        tracks[id] = parseCampaign(JSON.stringify(data.tracks[id] ?? null));
+      }
+      const current = DIFFICULTIES.includes(data.current as Difficulty)
+        ? (data.current as Difficulty)
+        : "normal";
+      return { version: 2, current, tracks };
+    }
+    return { ...empty, tracks: { ...empty.tracks, normal: parseCampaign(raw) } };
+  } catch {
+    return empty;
+  }
+}
+
+export function applyTrack(
+  book: CampaignBook,
+  difficulty: Difficulty,
+  levelId: number,
+  stars: number,
+): CampaignBook {
+  return {
+    ...book,
+    current: difficulty,
+    tracks: { ...book.tracks, [difficulty]: applyClear(book.tracks[difficulty], levelId, stars) },
+  };
+}
+
+export function championTitle(difficulty: Difficulty): string {
+  switch (difficulty) {
+    case "normal":
+      return "Чемпион";
+    case "hard":
+      return "Железный чемпион";
+    case "insane":
+      return "Безумец стола";
+    case "nightmare":
+      return "Кошмарный чемпион";
+  }
+}
+
+export function difficultyTitle(difficulty: Difficulty): string {
+  switch (difficulty) {
+    case "normal":
+      return "Обычная";
+    case "hard":
+      return "Жёсткая";
+    case "insane":
+      return "Безумная";
+    case "nightmare":
+      return "Кошмар";
+  }
+}
+
+export function difficultyBlurb(difficulty: Difficulty): string {
+  switch (difficulty) {
+    case "normal":
+      return "Текущие шесть уровней: время, жизни и точность без помех.";
+    case "hard":
+      return "Меньше времени на руку и на уровень, больше верных, меньше жизней, порог точности выше.";
+    case "insane":
+      return "Ещё короче и строже. Подсказки мигают враньём, часть доски на миг темнеет.";
+    case "nightmare":
+      return "Поздние уровни — одна жизнь. Доска плывёт, качается и зеркалится, ложные вспышки, зоны гаснут, часы спешат, ошибка съедает время.";
+  }
+}
+
+export function hazardsFor(difficulty: Difficulty, levelId: number): Hazard[] {
+  if (difficulty === "normal" || difficulty === "hard") return [];
+  if (difficulty === "insane") return ["hint-flicker", "board-dim"];
+  const list: Hazard[] = [
+    "hint-flicker",
+    "board-dim",
+    "drift",
+    "wobble",
+    "mirror",
+    "pulse-scale",
+    "false-flash",
+    "rush-clock",
+    "time-penalty",
+  ];
+  if (levelId >= 3) list.push("hide-zones");
+  return list;
+}
+
+export function motionHazards(hazards: readonly Hazard[]): Hazard[] {
+  return hazards.filter((hazard) => MOTION.includes(hazard));
+}
