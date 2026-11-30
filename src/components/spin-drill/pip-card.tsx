@@ -10,24 +10,50 @@ const GLYPH: Record<string, string> = { s: "♠", h: "♥", d: "♦", c: "♣" }
 
 export type Face = { rank: string; suit: string };
 
-export function PipCard({ card, tilt = 0, small = false }: { card?: Face | null; tilt?: number; small?: boolean }) {
-  if (!card) return <div className={small ? "h-[92px] w-[66px] rounded-lg bg-surface-2" : "h-[156px] w-[112px] rounded-[10px] bg-surface-2"} />;
+export function PipCard({
+  card,
+  tilt = 0,
+  small = false,
+  hero = false,
+}: {
+  card?: Face | null;
+  tilt?: number;
+  small?: boolean;
+  hero?: boolean;
+}) {
+  const box = hero
+    ? "h-[168px] w-[116px] rounded-xl"
+    : small
+      ? "h-[92px] w-[66px] rounded-lg"
+      : "h-[156px] w-[112px] rounded-[10px]";
+  if (!card) return <div className={cn(box, "bg-surface-2")} />;
   const red = card.suit === "h" || card.suit === "d";
   const rank = card.rank === "T" ? "10" : card.rank;
   return (
     <div
       className={cn(
-        "relative bg-card-face shadow-[0_18px_40px_rgba(0,0,0,0.45)]",
-        small ? "h-[92px] w-[66px] rounded-lg" : "h-[156px] w-[112px] rounded-[10px]",
+        "relative shrink-0 bg-card-face shadow-[0_18px_40px_rgba(0,0,0,0.45)]",
+        box,
         red ? "text-suit-red" : "text-card-ink",
       )}
       style={{ transform: `rotate(${tilt}deg)` }}
     >
-      <div className={cn("absolute top-1.5 left-1.5 font-mono font-semibold leading-none", small ? "text-sm" : "top-2 left-2 text-xl")}>
+      <div
+        className={cn(
+          "absolute top-1.5 left-1.5 font-mono font-semibold leading-none",
+          hero ? "top-2 left-2 text-2xl" : small ? "text-sm" : "top-2 left-2 text-xl",
+        )}
+      >
         {rank}
-        <div className={small ? "text-xs" : "text-base"}>{GLYPH[card.suit]}</div>
+        <div className={hero ? "text-lg" : small ? "text-xs" : "text-base"}>{GLYPH[card.suit]}</div>
       </div>
-      <svg className={cn("absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2", small ? "h-8 w-8" : "h-14 w-14")} viewBox="0 0 24 24">
+      <svg
+        className={cn(
+          "absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2",
+          hero ? "h-14 w-14" : small ? "h-8 w-8" : "h-14 w-14",
+        )}
+        viewBox="0 0 24 24"
+      >
         <path fill="currentColor" d={PIP[card.suit]} />
       </svg>
     </div>
