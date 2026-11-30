@@ -9,7 +9,6 @@ import {
   handsMatching,
   laserPlan,
   parseSpotKey,
-  previewSpotKey,
   rangePaint,
   scheduleRepeat,
   scoreAnswer,
@@ -448,7 +447,6 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   const [sound, setSound] = useState(true);
   const [rules, setRules] = useState(false);
   const [showRange, setShowRange] = useState(false);
-  const [pinnedKey, setPinnedKey] = useState<string | null>(null);
   const [stats, setStats] = useState<Stats>({ correct: 0, solved: 0, streak: 0, best: 0 });
 
   const modeRef = useRef(mode);
@@ -620,16 +618,9 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   const labels =
     parsed && spot && question ? actionLabels(spot, parsed.bb, question.hand.label) : null;
   const mix = range && question ? mixOf(range, question.hand.label) : null;
-  const previewKey =
-    mode === "range" && showRange
-      ? previewSpotKey(spots, question?.spotKey ?? null, pinnedKey)
-      : null;
-  const previewParsed = previewKey ? parseSpotKey(previewKey) : null;
-  const previewSpot = previewParsed ? findSpot(previewParsed.id) : null;
-  const previewRange =
-    previewParsed && previewSpot ? studyRange(previewSpot.id, previewParsed.bb, live) : null;
-  const previewCall =
-    previewSpot && previewParsed ? actionLabels(previewSpot, previewParsed.bb, "AA").call : "Call";
+  const shownRange = mode === "range" && showRange && question ? range : null;
+  const shownCall =
+    shownRange && spot && parsed ? actionLabels(spot, parsed.bb, "AA").call : "Call";
   const accuracy = stats.solved ? `${Math.round((stats.correct / stats.solved) * 100)}%` : "—";
   const waiting = queue.filter((item) =>
     mode === "free"
@@ -841,31 +832,6 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
             >
               {showRange && spots.length ? "Скрыть рейндж" : "Показать рейндж"}
             </button>
-            {previewRange && spots.length > 1 ? (
-              <div className="flex flex-wrap gap-1" role="group" aria-label="Рейндж на матрице">
-                {spots.map((pick) => {
-                  const key = spotKey(pick.id, pick.bb);
-                  const def = findSpot(pick.id);
-                  const on = key === previewKey;
-                  const asked = key === question?.spotKey;
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      aria-pressed={on}
-                      onClick={() => setPinnedKey(asked ? null : key)}
-                      className={cn(
-                        "h-9 rounded-full border px-3 text-xs",
-                        on ? "border-fg bg-fg text-bg" : "border-border bg-surface-2 text-muted",
-                      )}
-                    >
-                      {def.title} · {pick.bb}bb
-                      {asked ? " · вопрос" : ""}
-                    </button>
-                  );
-                })}
-              </div>
-            ) : null}
           </div>
           {spots.length > 0 ? (
             <p className="text-sm text-muted">
@@ -905,7 +871,7 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
                 const dim = mode === "free" && filter !== "all" && hand.type !== filter;
                 const marked = phase === "action" && picked?.label === hand.label;
                 const tone = zoneTone(hand);
-                const slices = previewRange ? segs(mixOf(previewRange, hand.label)) : null;
+                const slices = shownRange ? segs(mixOf(shownRange, hand.label)) : null;
                 return (
                   <button
                     key={hand.label}
@@ -935,7 +901,7 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
                               className="block h-full min-w-0"
                               style={{
                                 width: `${slice.p}%`,
-                                background: RANGE_PASTEL[rangePaint(slice.a, previewCall)],
+                                background: RANGE_PASTEL[rangePaint(slice.a, shownCall)],
                               }}
                             />
                           ))}
@@ -975,12 +941,12 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
               <span>Старше</span>
               <span>Младше</span>
             </div>
-            {previewRange && previewSpot && previewParsed ? (
+            {shownRange && spot && parsed ? (
               <div className="mt-2 flex flex-wrap gap-1.5" data-testid="matrix-range-legend">
                 {(["allin", "raise", "call", "fold"] as const)
-                  .filter((action) => action === "fold" || previewSpot.actions.includes(action))
+                  .filter((action) => action === "fold" || spot.actions.includes(action))
                   .map((action) => {
-                    const paint = rangePaint(action, previewCall);
+                    const paint = rangePaint(action, shownCall);
                     return (
                       <span
                         key={action}
@@ -999,10 +965,8 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
           </div>
           <p className="mt-3 text-xs text-muted">
             {mode === "range"
-              ? previewSpot && previewParsed
-                ? `На матрице ${previewSpot.title} · ${previewParsed.bb}bb${
-                    question && previewKey !== question.spotKey ? ", не спот вопроса" : ""
-                  }. Рамка клетки — зона, заливка — действие.`
+              ? shownRange && spot && parsed
+                ? `На матрице ${spot.title} · ${parsed.bb}bb, спот этого вопроса. Рамка клетки — зона, заливка — действие.`
                 : "Сначала клетка, затем действие. Лучи к верной клетке появляются после обоих шагов."
               : "Над диагональю — одномастные, под ней — разномастные. Пары стоят на диагонали."}
           </p>
@@ -1179,11 +1143,10 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
               </p>
               <p>
                 В режиме с рейнджами сначала клетка, потом действие спота. «Показать рейндж»
-                рисует выбранный спот мягкими цветами: рамка клетки остаётся цветом зоны. Если
-                спотов несколько, на матрице спот вопроса, а соседние кнопки переключают остальные.
-                Микс засчитывается так
-                же, как в тренировке: доля от 20%, если это не главное действие. Точные частоты
-                видны после ответа. Ошибочная рука возвращается через несколько ходов.
+                рисует спот текущего вопроса мягкими цветами: рамка клетки остаётся цветом зоны.
+                Следующая рука показывает рейндж уже нового вопроса. Микс засчитывается так же, как
+                в тренировке: доля от 20%, если это не главное действие. Точные частоты видны после
+                ответа. Ошибочная рука возвращается через несколько ходов.
               </p>
             </div>
             <button
