@@ -9,6 +9,8 @@ import {
   handsMatching,
   laserPlan,
   parseSpotKey,
+  previewSpotKey,
+  rangePaint,
   scheduleRepeat,
   scoreAnswer,
   spotKey,
@@ -20,6 +22,7 @@ import {
   type LaserBeam,
   type LaserPlan,
   type MatrixHand,
+  type RangePaint,
   type MatrixZone,
   type RepeatItem,
   type ZoneTone,
@@ -50,6 +53,36 @@ const TONE: Record<ZoneTone, string> = {
   "8p": "bg-[#ffe9b0]",
   "8s": "bg-[#bde9e4]",
   "8o": "bg-[#ffd0df]",
+};
+
+/** Same hues as TONE, used as an inset ring so zone blocks stay visible over the range wash. */
+const ZONE_HEX: Record<ZoneTone, string> = {
+  "1": "#ddd5fb",
+  "2": "#c8efed",
+  "3": "#ffd7cb",
+  "4": "#d6f0d5",
+  "8p": "#ffe9b0",
+  "8s": "#bde9e4",
+  "8o": "#ffd0df",
+};
+
+/** Soft half-tones. The trainer uses saturated raise/call/fold; this chart stays in the zone palette. */
+const RANGE_PASTEL: Record<RangePaint, string> = {
+  fold: "#d5deea",
+  call: "#d4e6f8",
+  limp: "#f4e6c8",
+  check: "#e6e0d4",
+  raise: "#f3cfd4",
+  allin: "#d4adc4",
+};
+
+const RANGE_CAPTION: Record<RangePaint, string> = {
+  fold: "Fold",
+  call: "Call",
+  limp: "Limp",
+  check: "Check",
+  raise: "Raise",
+  allin: "All-in",
 };
 
 const ZONE_NAME: Record<MatrixZone, string> = {
@@ -256,6 +289,7 @@ function LaserOverlay({
       </defs>
       {plan.kind === "pair" ? (
         <g>
+          {/* Main pair diagonal: top-left AA (0,0) → bottom-right 22 (12,12). */}
           <line
             x1={0.22}
             y1={0.22}
@@ -413,6 +447,8 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   const [queue, setQueue] = useState<RepeatItem[]>([]);
   const [sound, setSound] = useState(true);
   const [rules, setRules] = useState(false);
+  const [showRange, setShowRange] = useState(false);
+  const [pinnedKey, setPinnedKey] = useState<string | null>(null);
   const [stats, setStats] = useState<Stats>({ correct: 0, solved: 0, streak: 0, best: 0 });
 
   const modeRef = useRef(mode);
@@ -584,6 +620,16 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   const labels =
     parsed && spot && question ? actionLabels(spot, parsed.bb, question.hand.label) : null;
   const mix = range && question ? mixOf(range, question.hand.label) : null;
+  const previewKey =
+    mode === "range" && showRange
+      ? previewSpotKey(spots, question?.spotKey ?? null, pinnedKey)
+      : null;
+  const previewParsed = previewKey ? parseSpotKey(previewKey) : null;
+  const previewSpot = previewParsed ? findSpot(previewParsed.id) : null;
+  const previewRange =
+    previewParsed && previewSpot ? studyRange(previewSpot.id, previewParsed.bb, live) : null;
+  const previewCall =
+    previewSpot && previewParsed ? actionLabels(previewSpot, previewParsed.bb, "AA").call : "Call";
   const accuracy = stats.solved ? `${Math.round((stats.correct / stats.solved) * 100)}%` : "—";
   const waiting = queue.filter((item) =>
     mode === "free"
@@ -778,6 +824,49 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
               );
             })}
           </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="matrix-range-toggle"
+              aria-pressed={showRange && spots.length > 0}
+              disabled={!spots.length}
+              onClick={() => setShowRange((on) => !on)}
+              className={cn(
+                "h-11 rounded-full border px-3 text-sm",
+                !spots.length && "cursor-default opacity-50",
+                showRange && spots.length
+                  ? "border-fg bg-fg text-bg"
+                  : "border-border bg-surface-2 text-muted",
+              )}
+            >
+              {showRange && spots.length ? "Скрыть рейндж" : "Показать рейндж"}
+            </button>
+            {previewRange && spots.length > 1 ? (
+              <div className="flex flex-wrap gap-1" role="group" aria-label="Рейндж на матрице">
+                {spots.map((pick) => {
+                  const key = spotKey(pick.id, pick.bb);
+                  const def = findSpot(pick.id);
+                  const on = key === previewKey;
+                  const asked = key === question?.spotKey;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      aria-pressed={on}
+                      onClick={() => setPinnedKey(asked ? null : key)}
+                      className={cn(
+                        "h-9 rounded-full border px-3 text-xs",
+                        on ? "border-fg bg-fg text-bg" : "border-border bg-surface-2 text-muted",
+                      )}
+                    >
+                      {def.title} · {pick.bb}bb
+                      {asked ? " · вопрос" : ""}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
           {spots.length > 0 ? (
             <p className="text-sm text-muted">
               В колоде: {spots.length}
@@ -815,6 +904,8 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
               {MATRIX.map((hand) => {
                 const dim = mode === "free" && filter !== "all" && hand.type !== filter;
                 const marked = phase === "action" && picked?.label === hand.label;
+                const tone = zoneTone(hand);
+                const slices = previewRange ? segs(mixOf(previewRange, hand.label)) : null;
                 return (
                   <button
                     key={hand.label}
@@ -827,21 +918,48 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
                     onClick={() => chooseCell(hand)}
                     className={cn(
                       "relative h-full w-full min-h-0 min-w-0 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.55)]",
-                      TONE[zoneTone(hand)],
+                      TONE[tone],
                       dim
                         ? "pointer-events-none cursor-default opacity-20"
                         : phase === "ask" && "hover:brightness-110",
                       phase !== "ask" && "cursor-default",
                       marked && "z-[3] shadow-[inset_0_0_0_2px_#f7f4ee]",
                     )}
-                  />
+                  >
+                    {slices ? (
+                      <>
+                        <span className="pointer-events-none absolute inset-0 flex" aria-hidden="true">
+                          {slices.map((slice) => (
+                            <i
+                              key={slice.a}
+                              className="block h-full min-w-0"
+                              style={{
+                                width: `${slice.p}%`,
+                                background: RANGE_PASTEL[rangePaint(slice.a, previewCall)],
+                              }}
+                            />
+                          ))}
+                        </span>
+                        <span
+                          className="pointer-events-none absolute inset-0"
+                          aria-hidden="true"
+                          style={{
+                            boxShadow: marked
+                              ? `inset 0 0 0 2px #f7f4ee, inset 0 0 0 5px ${ZONE_HEX[tone]}`
+                              : `inset 0 0 0 1px rgba(255,255,255,0.72), inset 0 0 0 4px ${ZONE_HEX[tone]}`,
+                          }}
+                        />
+                      </>
+                    ) : null}
+                  </button>
                 );
               })}
+              {/* 45° band is the main diagonal: top-left AA → bottom-right 22. 135° would be the anti-diagonal. */}
               <div
                 className="pointer-events-none absolute inset-0 z-[1]"
                 style={{
                   background:
-                    "linear-gradient(135deg, transparent 49.65%, rgba(28,40,58,0.34) 49.8%, rgba(28,40,58,0.34) 50.2%, transparent 50.35%)",
+                    "linear-gradient(45deg, transparent 49.65%, rgba(28,40,58,0.34) 49.8%, rgba(28,40,58,0.34) 50.2%, transparent 50.35%)",
                 }}
               />
               {phase === "done" && result && picked ? (
@@ -857,10 +975,35 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
               <span>Старше</span>
               <span>Младше</span>
             </div>
+            {previewRange && previewSpot && previewParsed ? (
+              <div className="mt-2 flex flex-wrap gap-1.5" data-testid="matrix-range-legend">
+                {(["allin", "raise", "call", "fold"] as const)
+                  .filter((action) => action === "fold" || previewSpot.actions.includes(action))
+                  .map((action) => {
+                    const paint = rangePaint(action, previewCall);
+                    return (
+                      <span
+                        key={action}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-surface-2 px-2 py-1 text-xs text-muted"
+                      >
+                        <i
+                          className="block size-3 rounded-sm"
+                          style={{ background: RANGE_PASTEL[paint] }}
+                        />
+                        {RANGE_CAPTION[paint]}
+                      </span>
+                    );
+                  })}
+              </div>
+            ) : null}
           </div>
           <p className="mt-3 text-xs text-muted">
             {mode === "range"
-              ? "Сначала клетка, затем действие. Лучи к верной клетке появляются после обоих шагов."
+              ? previewSpot && previewParsed
+                ? `На матрице ${previewSpot.title} · ${previewParsed.bb}bb${
+                    question && previewKey !== question.spotKey ? ", не спот вопроса" : ""
+                  }. Рамка клетки — зона, заливка — действие.`
+                : "Сначала клетка, затем действие. Лучи к верной клетке появляются после обоих шагов."
               : "Над диагональю — одномастные, под ней — разномастные. Пары стоят на диагонали."}
           </p>
         </section>
@@ -1035,7 +1178,10 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
                 пары подсвечивается сама клетка и мягкий луч вдоль диагонали.
               </p>
               <p>
-                В режиме с рейнджами сначала клетка, потом действие спота. Микс засчитывается так
+                В режиме с рейнджами сначала клетка, потом действие спота. «Показать рейндж»
+                рисует выбранный спот мягкими цветами: рамка клетки остаётся цветом зоны. Если
+                спотов несколько, на матрице спот вопроса, а соседние кнопки переключают остальные.
+                Микс засчитывается так
                 же, как в тренировке: доля от 20%, если это не главное действие. Точные частоты
                 видны после ответа. Ошибочная рука возвращается через несколько ходов.
               </p>
