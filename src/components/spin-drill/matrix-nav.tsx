@@ -586,7 +586,11 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   const [recordBanner, setRecordBanner] = useState(false);
   const [reduceMotion, setReduceMotion] = useState(false);
   const [party, setParty] = useState(false);
-  const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
+  const [toast, setToast] = useState<{
+    id: number;
+    text: string;
+    kind: "regular" | "streak" | "record" | "support";
+  } | null>(null);
 
   const modeRef = useRef(mode);
   const filterRef = useRef(filter);
@@ -856,7 +860,7 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
     if (line) {
       const id = cheerIdRef.current + 1;
       cheerIdRef.current = id;
-      setToast({ id, text: line });
+      setToast({ id, text: line, kind: kind ?? "record" });
       window.setTimeout(() => {
         setToast((current) => (current?.id === id ? null : current));
       }, 2400);
@@ -1140,20 +1144,7 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   const nextRank = standing.nextScore;
 
   return (
-    <div className="relative space-y-4">
-      {toast ? (
-        <div
-          key={toast.id}
-          data-testid="matrix-cheer"
-          role="status"
-          className={cn(
-            "pointer-events-none absolute top-0 left-1/2 z-30 w-[min(100%,22rem)] -translate-x-1/2 rounded-2xl border border-[#ffe08a] bg-[#1c1408]/95 px-4 py-3 text-center text-sm text-[#fff6c8] shadow-lg",
-            !reduceMotion && "matrix-toast",
-          )}
-        >
-          {toast.text}
-        </div>
-      ) : null}
+    <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-subtle">
@@ -1507,6 +1498,43 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
                 : "Сначала клетка, затем действие. Лучи к верной клетке появляются после обоих шагов."
               : "Над диагональю — одномастные, под ней — разномастные. Пары стоят на диагонали."}
           </p>
+          <div
+            data-testid="matrix-cheer"
+            role="status"
+            className={cn(
+              "pointer-events-none mt-3 flex h-[120px] items-center justify-center overflow-hidden rounded-2xl border px-4 text-center",
+              toast?.kind === "support"
+                ? "border-[#ffd0b0] bg-[#e07a3d] text-[#1c1408]"
+                : toast?.kind === "regular"
+                  ? "border-[#d8ffe8] bg-[#1f8a4d] text-white"
+                  : toast
+                    ? "border-[#fff6c8] bg-[#f0c14a] text-[#1c1408]"
+                    : "border-border bg-surface-2 text-muted",
+            )}
+          >
+            {toast ? (
+              <p
+                key={toast.id}
+                className={cn(
+                  "text-[22px] leading-tight font-bold lg:text-[32px]",
+                  !reduceMotion && "matrix-cheer-pop",
+                )}
+              >
+                <span aria-hidden="true">
+                  {toast.kind === "support"
+                    ? "💪 "
+                    : toast.kind === "regular"
+                      ? "✨ "
+                      : toast.kind === "streak"
+                        ? "🔥 "
+                        : "🏆 "}
+                </span>
+                {toast.text}
+              </p>
+            ) : (
+              <p className="text-sm text-muted">Здесь появится поздравление или поддержка.</p>
+            )}
+          </div>
         </section>
 
         <aside className="order-1 space-y-3 lg:order-2">

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   CHEER_POOLS,
   RANK_LADDER,
+  REGULAR_CHEER_RATE,
   cheerKind,
   emptyQueues,
   isStreakMilestone,
@@ -62,13 +63,42 @@ test("серия празднуется на 5, 10, 15 и 20, обычный о�
   assert.equal(cheerKind({ ...base, ok: true, streak: 5, record: true }), "record");
 });
 
-test("после сорванной серии иногда приходит поддержка, а не каждый промах", () => {
+test("частота: серия и ошибка всегда, обычный ответ примерно каждый второй-третий", () => {
+  assert.ok(REGULAR_CHEER_RATE >= 1 / 3 && REGULAR_CHEER_RATE <= 1 / 2);
+
+  const trials = 300;
+  let regular = 0;
+  for (let i = 0; i < trials; i++) {
+    const kind = cheerKind({
+      ok: true,
+      streak: 2,
+      prevStreak: 1,
+      record: false,
+      roll: i / trials,
+    });
+    if (kind === "regular") regular += 1;
+    else assert.equal(kind, null);
+  }
+  const rate = regular / trials;
+  assert.ok(rate >= 1 / 3 && rate <= 1 / 2, `доля обычных фраз ${rate}`);
+
   assert.equal(
-    cheerKind({ ok: false, streak: 0, prevStreak: 4, record: false, roll: 0 }),
+    cheerKind({ ok: false, streak: 0, prevStreak: 0, record: false, roll: 0.99 }),
     "support",
   );
-  assert.equal(cheerKind({ ok: false, streak: 0, prevStreak: 4, record: false, roll: 0.99 }), null);
-  assert.equal(cheerKind({ ok: false, streak: 0, prevStreak: 1, record: false, roll: 0 }), null);
+  assert.equal(
+    cheerKind({ ok: false, streak: 0, prevStreak: 1, record: false, roll: 0 }),
+    "support",
+  );
+  assert.equal(
+    cheerKind({ ok: true, streak: 5, prevStreak: 4, record: false, roll: 0.99 }),
+    "streak",
+  );
+  assert.equal(cheerKind({ ok: true, streak: 2, prevStreak: 1, record: false, roll: 0.99 }), null);
+  assert.equal(
+    cheerKind({ ok: true, streak: 2, prevStreak: 1, record: false, roll: 0 }),
+    "regular",
+  );
 });
 
 test("звание растёт по очкам и не прыгает внутри той же ступени", () => {
