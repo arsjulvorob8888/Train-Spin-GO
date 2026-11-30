@@ -229,7 +229,7 @@ export function tuneLevel(base: LevelDef, difficulty: Difficulty): LevelDef {
   const handMs = Math.max(2500, Math.round((base.handMs * spec.hand) / 100) * 100);
   const levelMs = Math.max(20_000, Math.round((base.levelMs * spec.level) / 1000) * 1000);
   let lives = Math.max(1, base.lives - spec.lifeCut);
-  if (difficulty === "nightmare" && base.id >= 4) lives = 1;
+  if (difficulty === "nightmare") lives = base.id >= 4 ? 1 : 2;
   const minAccuracy =
     base.minAccuracy == null ? spec.accBase : Math.min(95, base.minAccuracy + spec.accAdd);
   return { ...base, handMs, levelMs, need: base.need + spec.need, lives, minAccuracy };
