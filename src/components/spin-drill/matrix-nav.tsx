@@ -54,6 +54,7 @@ import {
   parseRecords,
   readSound,
   remainingMs,
+  nextLives,
   settleAnswer,
   sprintEnded,
   topMisses,
@@ -72,6 +73,22 @@ import {
   takeCheer,
   type CheerQueues,
 } from "@/lib/spin-drill/matrix-cheers";
+import {
+  CAMPAIGN,
+  CAMPAIGN_KEY,
+  applyClear,
+  canStart,
+  failText,
+  formatClock,
+  freshCampaign,
+  judgeLevel,
+  levelById,
+  parseCampaign,
+  passText,
+  totalStars,
+  type CampaignSave,
+  type LoseReason,
+} from "@/lib/spin-drill/matrix-campaign";
 import { cn } from "@/lib/utils";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 
@@ -308,6 +325,8 @@ const PACES: { id: Pace; label: string }[] = [
   { id: "blitz", label: "Блиц 8 с" },
   { id: "sprint", label: "Спринт 60 с" },
 ];
+
+type CampScreen = null | "pick" | "play" | "fail" | "champion";
 
 type Summary = {
   pace: Pace;
@@ -591,6 +610,14 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
     text: string;
     kind: "regular" | "streak" | "record" | "support";
   } | null>(null);
+  const [camp, setCamp] = useState<CampaignSave>(freshCampaign);
+  const [campScreen, setCampScreen] = useState<CampScreen>(null);
+  const [campLevelId, setCampLevelId] = useState<number | null>(null);
+  const [campStart, setCampStart] = useState(0);
+  const [fail, setFail] = useState<{ reason: LoseReason; phrase: string; levelId: number } | null>(
+    null,
+  );
+  const [finale, setFinale] = useState<{ stars: number; score: number } | null>(null);
 
   const modeRef = useRef(mode);
   const filterRef = useRef(filter);
@@ -621,6 +648,11 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   const queuesRef = useRef<CheerQueues>(emptyQueues());
   const cheerIdRef = useRef(0);
   const partyTimerRef = useRef<number | null>(null);
+  const campRef = useRef<CampaignSave>(freshCampaign());
+  const campScreenRef = useRef<CampScreen>(null);
+  const campLevelRef = useRef<number | null>(null);
+  const campStartRef = useRef(0);
+  const failLevelRef = useRef<(reason: LoseReason) => void>(() => {});
   const finishRef = useRef<
     (cell: MatrixHand | null, action: MixAction | null, reason?: "timeout") => void
   >(() => {});
@@ -637,6 +669,7 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   reduceMotionRef.current = reduceMotion;
   finishRef.current = finish;
   endSprintRef.current = endSprint;
+  failLevelRef.current = failLevel;
 
   function rememberQueue(next: RepeatItem[]) {
     queueRef.current = next;
@@ -656,6 +689,12 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
     picks = spotsRef.current,
   ) {
     if (summaryRef.current) return;
+    if (
+      campScreenRef.current === "pick" ||
+      campScreenRef.current === "fail" ||
+      campScreenRef.current === "champion"
+    )
+      return;
     clearAdvance();
     const labels = (nextMode === "free" ? handsMatching(nextFilter) : MATRIX).map(
       (hand) => hand.label,
@@ -878,6 +917,29 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
     });
     setShot((value) => value + 1);
     setPhase("done");
+    if (campScreenRef.current === "play") {
+      const level = levelById(campLevelRef.current ?? 0);
+      if (level) {
+        if (!step.ok) {
+          livesRef.current = nextLives(livesRef.current, false);
+          setLives(livesRef.current);
+        }
+        const judged = judgeLevel(level, {
+          correct: correctRef.current,
+          solved: solvedRef.current,
+          lives: livesRef.current,
+          elapsedMs: Date.now() - campStartRef.current,
+        });
+        if (judged.outcome === "win") {
+          winLevel(judged.stars);
+          return;
+        }
+        if (judged.outcome === "lose") {
+          failLevel(judged.reason);
+          return;
+        }
+      }
+    }
     if (step.ended) openSummary("lives");
     else if (step.autoAdvance) {
       advanceRef.current = window.setTimeout(() => {
@@ -889,6 +951,12 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   }
 
   function chooseCell(hand: MatrixHand) {
+    if (
+      campScreenRef.current === "pick" ||
+      campScreenRef.current === "fail" ||
+      campScreenRef.current === "champion"
+    )
+      return;
     if (phaseRef.current !== "ask" || !questionRef.current || summaryRef.current) return;
     if (
       modeRef.current === "free" &&
@@ -914,8 +982,129 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
     finish(pickedRef.current, action);
   }
 
+  function leaveCampaign() {
+    campScreenRef.current = null;
+    setCampScreen(null);
+    filterRef.current = "all";
+    setFilter("all");
+  }
+
+  function writeCampaign(save: CampaignSave) {
+    campRef.current = save;
+    setCamp(save);
+    try {
+      localStorage.setItem(CAMPAIGN_KEY, JSON.stringify(save));
+    } catch {
+      // Прогресс остаётся на экране.
+    }
+  }
+
+  function showLine(text: string, kind: "regular" | "streak" | "record" | "support") {
+    const id = cheerIdRef.current + 1;
+    cheerIdRef.current = id;
+    setToast({ id, text, kind });
+    window.setTimeout(() => {
+      setToast((current) => (current?.id === id ? null : current));
+    }, 2400);
+  }
+
+  function beginLevel(id: number, resetScore: boolean) {
+    const level = levelById(id);
+    if (!level || !canStart(campRef.current, id)) return;
+    clearAdvance();
+    summaryRef.current = null;
+    setSummary(null);
+    trainingRef.current = false;
+    setTraining(false);
+    paceRef.current = "off";
+    setPace("off");
+    modeRef.current = "free";
+    setMode("free");
+    filterRef.current = level.filter;
+    setFilter(level.filter);
+    livesRef.current = level.lives;
+    setLives(level.lives);
+    streakRef.current = 0;
+    sessionBestRef.current = 0;
+    solvedRef.current = 0;
+    correctRef.current = 0;
+    if (resetScore) {
+      scoreRef.current = 0;
+      setScore(0);
+    }
+    setStats((prev) => ({ correct: 0, solved: 0, streak: 0, best: prev.best }));
+    campLevelRef.current = id;
+    setCampLevelId(id);
+    campStartRef.current = Date.now();
+    setCampStart(campStartRef.current);
+    campScreenRef.current = "play";
+    setCampScreen("play");
+    setFail(null);
+    deal("free", level.filter);
+  }
+
+  function winLevel(stars: 1 | 2 | 3) {
+    if (campScreenRef.current !== "play") return;
+    const id = campLevelRef.current ?? 0;
+    const next = applyClear(campRef.current, id, stars);
+    writeCampaign(next);
+    if (!reduceMotionRef.current) popBurst("party");
+    const marks = "★★★".slice(0, stars) + "☆☆☆".slice(stars);
+    showLine(`Уровень пройден! ${marks}`, "streak");
+    const last = CAMPAIGN[CAMPAIGN.length - 1]?.id ?? id;
+    if (next.cleared && id === last) {
+      if (soundRef.current) playMatrixCue("level", 20);
+      if (!reduceMotionRef.current) popBurst("record");
+      setFinale({ stars: totalStars(next), score: scoreRef.current });
+      campScreenRef.current = "champion";
+      setCampScreen("champion");
+      return;
+    }
+    window.setTimeout(() => {
+      if (campScreenRef.current !== "play") return;
+      beginLevel(id + 1, false);
+    }, 1200);
+  }
+
+  function failLevel(reason: LoseReason) {
+    if (campScreenRef.current !== "play") return;
+    clearAdvance();
+    const drawn = takeCheer(queuesRef.current, "support");
+    queuesRef.current = drawn.queues;
+    campScreenRef.current = "fail";
+    setFail({ reason, phrase: drawn.phrase, levelId: campLevelRef.current ?? 1 });
+    setCampScreen("fail");
+    showLine(drawn.phrase, "support");
+  }
+
+  function openCampaign() {
+    clearAdvance();
+    summaryRef.current = null;
+    setSummary(null);
+    paceRef.current = "off";
+    setPace("off");
+    trainingRef.current = false;
+    setTraining(false);
+    if (campRef.current.cleared) {
+      setFinale({ stars: totalStars(campRef.current), score: recordsRef.current.bestScore });
+      campScreenRef.current = "champion";
+      setCampScreen("champion");
+      if (!reduceMotionRef.current) popBurst("party");
+      return;
+    }
+    campScreenRef.current = "pick";
+    setCampScreen("pick");
+  }
+
   function choosePace(next: Pace) {
-    if (next === paceRef.current && !trainingRef.current && !summaryRef.current) return;
+    if (
+      next === paceRef.current &&
+      !trainingRef.current &&
+      !summaryRef.current &&
+      !campScreenRef.current
+    )
+      return;
+    leaveCampaign();
     trainingRef.current = false;
     setTraining(false);
     resetSitting(next, false);
@@ -932,6 +1121,7 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
 
   function startTraining() {
     if (!topMisses(bookRef.current, 1).length) return;
+    leaveCampaign();
     trainingRef.current = true;
     setTraining(true);
     resetSitting("off", true);
@@ -966,6 +1156,17 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
     };
     recordsRef.current = merged;
     setRecords(merged);
+    const storedCampaign = parseCampaign(
+      (() => {
+        try {
+          return localStorage.getItem(CAMPAIGN_KEY);
+        } catch {
+          return null;
+        }
+      })(),
+    );
+    campRef.current = storedCampaign;
+    setCamp(storedCampaign);
     const saved = readSpots();
     setSpots(saved);
     spotsRef.current = saved;
@@ -1012,10 +1213,16 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   }, []);
 
   useEffect(() => {
-    if (pace !== "blitz" || summary || (phase !== "ask" && phase !== "action") || !question) return;
-    let prev = remainingMs(Date.now() - askedAtRef.current, BLITZ_MS);
+    const handLimit =
+      campScreen === "play"
+        ? (levelById(campLevelId ?? 0)?.handMs ?? 0)
+        : pace === "blitz"
+          ? BLITZ_MS
+          : 0;
+    if (!handLimit || summary || (phase !== "ask" && phase !== "action") || !question) return;
+    let prev = remainingMs(Date.now() - askedAtRef.current, handLimit);
     const id = window.setInterval(() => {
-      const next = remainingMs(Date.now() - askedAtRef.current, BLITZ_MS);
+      const next = remainingMs(Date.now() - askedAtRef.current, handLimit);
       if (soundRef.current) {
         for (const _mark of dangerTicks(prev, next)) playMatrixCue("tick", 0);
       }
@@ -1028,7 +1235,23 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
       setClock(Date.now());
     }, 100);
     return () => window.clearInterval(id);
-  }, [pace, phase, question, summary]);
+  }, [pace, phase, question, summary, campScreen, campLevelId]);
+
+  useEffect(() => {
+    if (campScreen !== "play") return;
+    const id = window.setInterval(() => {
+      const level = levelById(campLevelRef.current ?? 0);
+      if (!level || campScreenRef.current !== "play") return;
+      const elapsed = Date.now() - campStartRef.current;
+      if (elapsed >= level.levelMs) {
+        window.clearInterval(id);
+        failLevelRef.current("time");
+        return;
+      }
+      setClock(Date.now());
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [campScreen, campLevelId]);
 
   useEffect(() => {
     if (pace !== "sprint" || summary) return;
@@ -1052,7 +1275,12 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
       )
         return;
       if (event.key === "Enter" && phaseRef.current === "done") {
-        if (summaryRef.current) return;
+        if (
+          summaryRef.current ||
+          campScreenRef.current === "fail" ||
+          campScreenRef.current === "pick"
+        )
+          return;
         if (target instanceof HTMLButtonElement && target.dataset.testid === "matrix-next") return;
         event.preventDefault();
         deal();
@@ -1130,15 +1358,20 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
     }
   }
 
-  const blitzActive = pace === "blitz" && !summary && (phase === "ask" || phase === "action");
-  const blitzLeft = blitzActive ? remainingMs(clock - askedAtRef.current, BLITZ_MS) : BLITZ_MS;
+  const activeLevel = campScreen === "play" ? levelById(campLevelId ?? 0) : null;
+  const handLimit = activeLevel?.handMs ?? BLITZ_MS;
+  const blitzActive =
+    (pace === "blitz" || campScreen === "play") &&
+    !summary &&
+    (phase === "ask" || phase === "action");
+  const blitzLeft = blitzActive ? remainingMs(clock - askedAtRef.current, handLimit) : handLimit;
   const blitzDanger = blitzActive && inDanger(blitzLeft);
   const sprintLeft =
     pace === "sprint" && !summary
       ? remainingMs(clock - sprintStartRef.current, SPRINT_MS)
       : SPRINT_MS;
   const ring = 2 * Math.PI * 15;
-  const ringOffset = ring * (1 - blitzLeft / BLITZ_MS);
+  const ringOffset = ring * (1 - blitzLeft / handLimit);
 
   const standing = rankAt(records.bestScore);
   const nextRank = standing.nextScore;
@@ -1198,7 +1431,8 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
             key={id}
             type="button"
             onClick={() => {
-              if (id === mode && !summaryRef.current) return;
+              if (id === mode && !summaryRef.current && !campScreenRef.current) return;
+              leaveCampaign();
               summaryRef.current = null;
               setSummary(null);
               setMode(id);
@@ -1222,11 +1456,11 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
             key={item.id}
             type="button"
             data-testid={`matrix-pace-${item.id}`}
-            aria-pressed={pace === item.id && !training}
+            aria-pressed={pace === item.id && !training && !campScreen}
             onClick={() => choosePace(item.id)}
             className={cn(
               "h-11 rounded-full border px-3 text-sm",
-              pace === item.id && !training
+              pace === item.id && !training && !campScreen
                 ? "border-fg bg-fg text-bg"
                 : "border-border bg-surface-2 text-muted",
             )}
@@ -1234,6 +1468,18 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
             {item.label}
           </button>
         ))}
+        <button
+          type="button"
+          data-testid="matrix-campaign"
+          aria-pressed={campScreen != null}
+          onClick={openCampaign}
+          className={cn(
+            "h-11 rounded-full border px-3 text-sm",
+            campScreen ? "border-fg bg-fg text-bg" : "border-border bg-surface-2 text-muted",
+          )}
+        >
+          Прохождение
+        </button>
       </div>
       {training ? (
         <p className="text-sm text-muted">
@@ -1241,7 +1487,9 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
         </p>
       ) : null}
 
-      {mode === "free" ? (
+      {campScreen === "pick" || campScreen === "champion" ? null : campScreen === "play" ? (
+        <p className="text-sm text-muted">Набор рук на этом уровне зафиксирован.</p>
+      ) : mode === "free" ? (
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs text-muted">Набор рук</span>
           <div className="flex flex-wrap gap-1 rounded-lg bg-surface-2 p-1">
@@ -1365,507 +1613,634 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
         </div>
       )}
 
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
-        <section className="order-2 rounded-2xl border border-border bg-surface p-3 sm:p-4 lg:order-1">
-          <div className="relative mx-auto w-full max-w-[720px]">
-            <div
-              className={cn(
-                "relative grid aspect-square w-full grid-cols-13 overflow-hidden rounded-md border border-[#34445d]",
-                fx === "bad" && !reduceMotion && "matrix-shake",
-                party && !reduceMotion && "matrix-party-shake",
-              )}
-              style={{ gridTemplateRows: "repeat(13, minmax(0, 1fr))" }}
-              role="grid"
-              aria-label="Матрица стартовых рук"
-              data-testid="matrix-grid"
-            >
-              {MATRIX.map((hand) => {
-                const dim = mode === "free" && filter !== "all" && hand.type !== filter;
-                const marked = phase === "action" && picked?.label === hand.label;
-                const hit =
-                  phase === "done" &&
-                  result?.cellOk &&
-                  question?.hand.label === hand.label &&
-                  !reduceMotion;
-                const tone = zoneTone(hand);
-                const slices = shownRange ? segs(mixOf(shownRange, hand.label)) : null;
-                return (
-                  <button
-                    key={hand.label}
-                    type="button"
-                    role="gridcell"
-                    data-hand={hand.label}
-                    aria-disabled={dim}
-                    tabIndex={dim ? -1 : 0}
-                    aria-label={phase === "done" ? hand.label : ZONE_NAME[zoneOf(hand)]}
-                    onClick={() => chooseCell(hand)}
-                    className={cn(
-                      "relative h-full w-full min-h-0 min-w-0 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.55)]",
-                      TONE[tone],
-                      dim
-                        ? "pointer-events-none cursor-default opacity-20"
-                        : phase === "ask" && "hover:brightness-110",
-                      phase !== "ask" && "cursor-default",
-                      marked && "z-[3] shadow-[inset_0_0_0_2px_#f7f4ee]",
-                      hit && "matrix-cell-pulse",
-                    )}
-                  >
-                    {slices ? (
-                      <>
-                        <span
-                          className="pointer-events-none absolute inset-0 flex"
-                          aria-hidden="true"
-                        >
-                          {slices.map((slice) => (
-                            <i
-                              key={slice.a}
-                              className="block h-full min-w-0"
-                              style={{
-                                width: `${slice.p}%`,
-                                background: RANGE_PASTEL[rangePaint(slice.a, shownCall)],
-                              }}
-                            />
-                          ))}
-                        </span>
-                        <span
-                          className="pointer-events-none absolute inset-0"
-                          aria-hidden="true"
-                          style={{
-                            boxShadow: marked
-                              ? `inset 0 0 0 2px #f7f4ee, inset 0 0 0 5px ${ZONE_HEX[tone]}`
-                              : `inset 0 0 0 1px rgba(255,255,255,0.72), inset 0 0 0 4px ${ZONE_HEX[tone]}`,
-                          }}
-                        />
-                      </>
-                    ) : null}
-                  </button>
-                );
-              })}
-              {/* 45° band is the main diagonal: top-left AA → bottom-right 22. 135° would be the anti-diagonal. */}
-              <div
-                className="pointer-events-none absolute inset-0 z-[1]"
-                style={{
-                  background:
-                    "linear-gradient(45deg, transparent 49.65%, rgba(28,40,58,0.34) 49.8%, rgba(28,40,58,0.34) 50.2%, transparent 50.35%)",
-                }}
-              />
-              {phase === "done" && result ? (
-                <LaserOverlay
-                  plan={result.plan}
-                  picked={picked}
-                  cellOk={result.cellOk}
-                  shot={shot}
-                />
-              ) : null}
-              {fx === "bad" && !reduceMotion ? (
-                <div className="matrix-flash pointer-events-none absolute inset-0 z-[4] bg-[#d63636]" />
-              ) : null}
-              {party && !reduceMotion ? (
-                <div className="matrix-gold-flash pointer-events-none absolute inset-0 z-[4] bg-[#ffe08a]" />
-              ) : null}
-              {burst && !reduceMotion ? <Burst token={burstToken} kind={burst} /> : null}
-            </div>
-            <div className="mt-1 flex justify-between px-1 font-mono text-[10px] uppercase tracking-wider text-subtle">
-              <span>Старше</span>
-              <span>Младше</span>
-            </div>
-            {shownRange && spot && parsed ? (
-              <div className="mt-2 flex flex-wrap gap-1.5" data-testid="matrix-range-legend">
-                {(["allin", "raise", "call", "fold"] as const)
-                  .filter((action) => action === "fold" || spot.actions.includes(action))
-                  .map((action) => {
-                    const paint = rangePaint(action, shownCall);
-                    return (
-                      <span
-                        key={action}
-                        className="inline-flex items-center gap-1.5 rounded-full bg-surface-2 px-2 py-1 text-xs text-muted"
-                      >
-                        <i
-                          className="block size-3 rounded-sm"
-                          style={{ background: RANGE_PASTEL[paint] }}
-                        />
-                        {RANGE_CAPTION[paint]}
-                      </span>
-                    );
-                  })}
-              </div>
-            ) : null}
-          </div>
-          <p className="mt-3 text-xs text-muted">
-            {mode === "range"
-              ? shownRange && spot && parsed
-                ? `На матрице ${spot.title} · ${parsed.bb}bb, спот этого вопроса. Рамка клетки — зона, заливка — действие.`
-                : "Сначала клетка, затем действие. Лучи к верной клетке появляются после обоих шагов."
-              : "Над диагональю — одномастные, под ней — разномастные. Пары стоят на диагонали."}
+      {campScreen === "champion" && finale ? (
+        <section
+          data-testid="matrix-champion"
+          className="rounded-2xl border border-[#ffe08a] bg-[#3a2e08] px-4 py-8 text-center text-[#1c1408]"
+        >
+          <p className="text-5xl" aria-hidden="true">
+            🏆
           </p>
-          <div
-            data-testid="matrix-cheer"
-            role="status"
-            className={cn(
-              "pointer-events-none mt-3 flex h-[120px] items-center justify-center overflow-hidden rounded-2xl border px-4 text-center",
-              toast?.kind === "support"
-                ? "border-[#ffd0b0] bg-[#e07a3d] text-[#1c1408]"
-                : toast?.kind === "regular"
-                  ? "border-[#d8ffe8] bg-[#1f8a4d] text-white"
-                  : toast
-                    ? "border-[#fff6c8] bg-[#f0c14a] text-[#1c1408]"
-                    : "border-border bg-surface-2 text-muted",
-            )}
+          <h2 className="mt-2 text-3xl font-bold sm:text-4xl">Игра пройдена!</h2>
+          <p className="mt-2 text-lg font-medium">Звание: Чемпион</p>
+          <p className="mt-3 font-mono text-4xl font-bold">{finale.stars} ★</p>
+          <p className="mt-1 text-base">Очки {finale.score}</p>
+          <button
+            type="button"
+            onClick={() => {
+              campScreenRef.current = "pick";
+              setCampScreen("pick");
+            }}
+            className="mt-5 h-11 w-full rounded-lg bg-[#1c1408] text-sm font-medium text-[#fff6c8] sm:w-auto sm:px-8"
           >
-            {toast ? (
-              <p
-                key={toast.id}
-                className={cn(
-                  "text-[22px] leading-tight font-bold lg:text-[32px]",
-                  !reduceMotion && "matrix-cheer-pop",
-                )}
-              >
-                <span aria-hidden="true">
-                  {toast.kind === "support"
-                    ? "💪 "
-                    : toast.kind === "regular"
-                      ? "✨ "
-                      : toast.kind === "streak"
-                        ? "🔥 "
-                        : "🏆 "}
-                </span>
-                {toast.text}
-              </p>
-            ) : (
-              <p className="text-sm text-muted">Здесь появится поздравление или поддержка.</p>
-            )}
+            К уровням
+          </button>
+        </section>
+      ) : null}
+      {campScreen === "pick" ? (
+        <section data-testid="matrix-levels" className="space-y-3">
+          <div>
+            <h2 className="text-lg font-medium">Прохождение</h2>
+            <p className="mt-1 text-sm text-muted">
+              Шесть уровней. Звёзды и открытые ступени остаются в браузере.
+              {camp.cleared ? " Игра уже пройдена." : ""}
+            </p>
+          </div>
+          <div className="grid gap-2">
+            {CAMPAIGN.map((level) => {
+              const open = canStart(camp, level.id);
+              const got = camp.stars[level.id] ?? 0;
+              return (
+                <button
+                  key={level.id}
+                  type="button"
+                  data-testid={`matrix-level-${level.id}`}
+                  disabled={!open}
+                  onClick={() => beginLevel(level.id, true)}
+                  className={cn(
+                    "w-full rounded-2xl border p-3 text-left",
+                    open
+                      ? "border-border bg-surface"
+                      : "cursor-default border-border bg-surface-2 opacity-60",
+                  )}
+                >
+                  <span className="flex flex-wrap items-baseline justify-between gap-2">
+                    <b className="font-medium">
+                      {level.id}. {level.title}
+                    </b>
+                    <span className="font-mono text-sm text-[#e0a106]">
+                      {open ? "★★★".slice(0, got) + "☆☆☆".slice(got) : "Закрыт"}
+                    </span>
+                  </span>
+                  <span className="mt-1 block text-sm text-muted">{passText(level)}</span>
+                  <span className="mt-1 block text-sm text-muted">{failText(level)}</span>
+                </button>
+              );
+            })}
           </div>
         </section>
-
-        <aside className="order-1 space-y-3 lg:order-2">
-          {summary ? (
-            <section
-              className="rounded-2xl border border-border bg-surface p-4"
-              data-testid="matrix-results"
-            >
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-subtle">
-                Сессия
-              </p>
-              <h3 className="mt-1 text-xl font-medium">{summary.title}</h3>
-              <p className="mt-3 text-center font-mono text-5xl text-fg">{summary.score}</p>
-              <p className="text-center text-sm text-muted">
-                Звание: {rankAt(Math.max(records.bestScore, summary.score)).name}
-              </p>
-              {summary.fresh.score || summary.fresh.streak || summary.fresh.sprint ? (
-                <p className="mt-2 text-center text-lg font-medium text-ok">Новый рекорд!</p>
-              ) : null}
-              <dl className="mt-3 grid grid-cols-2 gap-2 text-sm">
-                <div className="rounded-lg bg-surface-2 px-3 py-2">
-                  <dt className="text-xs text-muted">Точность</dt>
-                  <dd className="font-mono text-lg">
-                    {summary.accuracy == null ? "—" : `${summary.accuracy}%`}
-                  </dd>
-                </div>
-                <div className="rounded-lg bg-surface-2 px-3 py-2">
-                  <dt className="text-xs text-muted">Среднее время</dt>
-                  <dd className="font-mono text-lg">
-                    {summary.average == null ? "—" : formatSeconds(summary.average)}
-                  </dd>
-                </div>
-                <div className="rounded-lg bg-surface-2 px-3 py-2">
-                  <dt className="text-xs text-muted">Лучшая серия</dt>
-                  <dd className="font-mono text-lg">{summary.bestStreak}</dd>
-                </div>
-                <div className="rounded-lg bg-surface-2 px-3 py-2">
-                  <dt className="text-xs text-muted">Очки</dt>
-                  <dd className="font-mono text-lg">{summary.score}</dd>
-                </div>
-              </dl>
-              {summary.sprintCorrect != null ? (
-                <p className="mt-3 text-sm">
-                  Верных за минуту: <b className="font-mono">{summary.sprintCorrect}</b>
-                </p>
-              ) : null}
-              <div className="mt-3">
-                <p className="text-xs text-muted">Где чаще ошибался</p>
-                {summary.top.length ? (
-                  <ol className="mt-1 space-y-1 font-mono text-sm">
-                    {summary.top.map((item, index) => (
-                      <li key={item.hand}>
-                        {index + 1}. {item.hand} · {item.misses}
-                      </li>
-                    ))}
-                  </ol>
-                ) : (
-                  <p className="mt-1 text-sm">Ошибок не было.</p>
-                )}
-              </div>
-              <div className={cn("mt-3 rounded-lg px-3 py-2 text-sm", statusTone)}>{status}</div>
-              <button
-                type="button"
-                data-testid="matrix-again"
-                onClick={again}
-                className="mt-3 h-11 w-full rounded-lg bg-fg text-sm font-medium text-bg"
-              >
-                Ещё раз
-              </button>
-              <button
-                type="button"
-                data-testid="matrix-train"
-                disabled={!summary.top.length}
-                onClick={startTraining}
-                className="mt-2 h-11 w-full rounded-lg border border-border bg-surface-2 text-sm font-medium disabled:cursor-default disabled:text-muted"
-              >
-                Тренировать ошибки
-              </button>
-            </section>
-          ) : null}
-          <section
-            className={cn("rounded-2xl border border-border bg-surface p-4", summary && "hidden")}
+      ) : null}
+      {campScreen === "fail" && fail ? (
+        <section
+          data-testid="matrix-fail"
+          className="rounded-2xl border border-[#ffd0b0] bg-[#e07a3d] p-4 text-[#1c1408]"
+        >
+          <h2 className="text-2xl font-bold">Уровень не пройден</h2>
+          <p className="mt-2 text-base font-medium">
+            {fail.reason === "lives"
+              ? "Жизни кончились."
+              : fail.reason === "time"
+                ? "Время уровня вышло."
+                : "Точность ниже порога."}
+          </p>
+          <p className="mt-2 text-lg font-medium">💪 {fail.phrase}</p>
+          <button
+            type="button"
+            data-testid="matrix-level-again"
+            onClick={() => beginLevel(fail.levelId, false)}
+            className="mt-4 h-11 w-full rounded-lg bg-[#1c1408] text-sm font-medium text-[#fff6c8]"
           >
-            <div className="flex items-start justify-between gap-2">
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-subtle">
-                Найди на карте
-              </p>
-              {pace === "blitz" ? (
-                <p
-                  className="flex gap-1 text-lg leading-none"
-                  data-testid="matrix-lives"
-                  aria-label={`Жизни: ${lives} из ${BLITZ_LIVES}`}
-                >
-                  {Array.from({ length: BLITZ_LIVES }, (_, index) => (
-                    <span key={index} className={index < lives ? "text-bad" : "text-subtle"}>
-                      ♥
-                    </span>
-                  ))}
-                </p>
-              ) : null}
-            </div>
-            {question && spot ? (
-              <p className="mt-1 text-sm font-medium">
-                {spot.title} · {parsed?.bb}bb
-              </p>
-            ) : (
-              <h3 className="mt-1 text-base font-medium">Где эта рука?</h3>
-            )}
-            {question ? (
-              <>
-                <p className="text-xs text-muted">{spot ? spot.line : KIND[question.hand.type]}</p>
+            Ещё раз
+          </button>
+          <button
+            type="button"
+            disabled={!topMisses(bookRef.current, 1).length}
+            onClick={startTraining}
+            className="mt-2 h-11 w-full rounded-lg border border-[#1c1408] text-sm font-medium disabled:opacity-50"
+          >
+            Тренировать ошибки
+          </button>
+        </section>
+      ) : null}
+      {campScreen === "pick" || campScreen === "champion" ? null : (
+        <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
+          <section className="order-2 rounded-2xl border border-border bg-surface p-3 sm:p-4 lg:order-1">
+            <div className="relative mx-auto w-full max-w-[720px]">
+              <div
+                className={cn(
+                  "relative grid aspect-square w-full grid-cols-13 overflow-hidden rounded-md border border-[#34445d]",
+                  fx === "bad" && !reduceMotion && "matrix-shake",
+                  party && !reduceMotion && "matrix-party-shake",
+                )}
+                style={{ gridTemplateRows: "repeat(13, minmax(0, 1fr))" }}
+                role="grid"
+                aria-label="Матрица стартовых рук"
+                data-testid="matrix-grid"
+              >
+                {MATRIX.map((hand) => {
+                  const dim = mode === "free" && filter !== "all" && hand.type !== filter;
+                  const marked = phase === "action" && picked?.label === hand.label;
+                  const hit =
+                    phase === "done" &&
+                    result?.cellOk &&
+                    question?.hand.label === hand.label &&
+                    !reduceMotion;
+                  const tone = zoneTone(hand);
+                  const slices = shownRange ? segs(mixOf(shownRange, hand.label)) : null;
+                  return (
+                    <button
+                      key={hand.label}
+                      type="button"
+                      role="gridcell"
+                      data-hand={hand.label}
+                      aria-disabled={dim}
+                      tabIndex={dim ? -1 : 0}
+                      aria-label={phase === "done" ? hand.label : ZONE_NAME[zoneOf(hand)]}
+                      onClick={() => chooseCell(hand)}
+                      className={cn(
+                        "relative h-full w-full min-h-0 min-w-0 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.55)]",
+                        TONE[tone],
+                        dim
+                          ? "pointer-events-none cursor-default opacity-20"
+                          : phase === "ask" && "hover:brightness-110",
+                        phase !== "ask" && "cursor-default",
+                        marked && "z-[3] shadow-[inset_0_0_0_2px_#f7f4ee]",
+                        hit && "matrix-cell-pulse",
+                      )}
+                    >
+                      {slices ? (
+                        <>
+                          <span
+                            className="pointer-events-none absolute inset-0 flex"
+                            aria-hidden="true"
+                          >
+                            {slices.map((slice) => (
+                              <i
+                                key={slice.a}
+                                className="block h-full min-w-0"
+                                style={{
+                                  width: `${slice.p}%`,
+                                  background: RANGE_PASTEL[rangePaint(slice.a, shownCall)],
+                                }}
+                              />
+                            ))}
+                          </span>
+                          <span
+                            className="pointer-events-none absolute inset-0"
+                            aria-hidden="true"
+                            style={{
+                              boxShadow: marked
+                                ? `inset 0 0 0 2px #f7f4ee, inset 0 0 0 5px ${ZONE_HEX[tone]}`
+                                : `inset 0 0 0 1px rgba(255,255,255,0.72), inset 0 0 0 4px ${ZONE_HEX[tone]}`,
+                            }}
+                          />
+                        </>
+                      ) : null}
+                    </button>
+                  );
+                })}
+                {/* 45° band is the main diagonal: top-left AA → bottom-right 22. 135° would be the anti-diagonal. */}
                 <div
-                  className="mt-3 flex items-center justify-center gap-2"
-                  aria-label={question.hand.label}
-                  data-testid="matrix-hand"
-                >
-                  <PipCard card={question.cards[0]} tilt={-5} hero />
-                  <PipCard card={question.cards[1]} tilt={5} hero />
-                </div>
-                {blitzActive ? (
-                  <div className="mx-auto mt-3 flex max-w-[240px] items-center gap-2">
-                    <svg viewBox="0 0 36 36" className="size-10 shrink-0" aria-hidden="true">
-                      <circle
-                        cx="18"
-                        cy="18"
-                        r="15"
-                        className="fill-none stroke-border"
-                        strokeWidth="3"
-                      />
-                      <circle
-                        cx="18"
-                        cy="18"
-                        r="15"
-                        className={cn("fill-none", blitzDanger ? "stroke-bad" : "stroke-ok")}
-                        strokeWidth="3"
-                        strokeLinecap="round"
-                        strokeDasharray={ring}
-                        strokeDashoffset={ringOffset}
-                        transform="rotate(-90 18 18)"
-                      />
-                    </svg>
-                    <div className="min-w-0 flex-1">
-                      <div className="h-1.5 overflow-hidden rounded-full bg-surface-2">
-                        <div
-                          className={cn("h-full", blitzDanger ? "bg-bad" : "bg-ok")}
-                          style={{
-                            width: `${Math.max(0, Math.min(100, (blitzLeft / BLITZ_MS) * 100))}%`,
-                          }}
-                        />
-                      </div>
-                      <p
-                        className={cn(
-                          "mt-1 text-center font-mono text-xs",
-                          blitzDanger ? "text-bad" : "text-muted",
-                        )}
-                      >
-                        {formatSeconds(blitzLeft)}
-                      </p>
-                    </div>
-                  </div>
-                ) : null}
-                <p className="text-center text-xs text-muted">{KIND[question.hand.type]}</p>
-              </>
-            ) : (
-              <p className="mt-3 text-sm text-muted">
-                {mode === "range"
-                  ? "Рука появится, когда будет выбран хотя бы один спот."
-                  : "Сдаём руку…"}
-              </p>
-            )}
-            <div className={cn("mt-3 rounded-lg px-3 py-2 text-sm", statusTone)} aria-live="polite">
-              {status}
-            </div>
-            {phase === "action" && spot && labels ? (
-              <div className="mt-3 grid grid-cols-2 gap-2">
-                {spot.actions.map((action) => (
-                  <button
-                    key={action}
-                    type="button"
-                    onClick={() => chooseAction(action)}
-                    className={cn("h-11 rounded-lg text-sm font-medium", ACT[action])}
-                  >
-                    {labels[action]}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-            {phase === "done" && mix && labels ? (
-              <div className="mt-3 space-y-2">
-                {segs(mix).map((slice) => (
-                  <div key={slice.a}>
-                    <div className="flex justify-between font-mono text-xs">
-                      <span>{labels[slice.a]}</span>
-                      <span>{slice.p}%</span>
-                    </div>
-                    <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-surface-2">
-                      <i
-                        className={cn("block h-full", BAR[slice.a])}
-                        style={{ width: `${slice.p}%` }}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : null}
-            <button
-              type="button"
-              data-testid="matrix-next"
-              disabled={phase !== "done"}
-              onClick={() => deal()}
-              className="mt-3 h-11 w-full rounded-lg bg-fg text-sm font-medium text-bg disabled:cursor-default disabled:bg-surface-2 disabled:text-muted"
-            >
-              Следующая рука
-            </button>
-            <p className="mt-2 text-center text-[11px] text-subtle">
-              Верный ответ сам сдаёт следующую руку. Enter — сразу.
-            </p>
-          </section>
-
-          {pace === "sprint" && !summary ? (
-            <section
-              className="rounded-2xl border border-border bg-surface px-4 py-3"
-              data-testid="matrix-sprint"
-            >
-              <div className="h-1.5 overflow-hidden rounded-full bg-surface-2">
-                <div
-                  className="h-full bg-ok"
+                  className="pointer-events-none absolute inset-0 z-[1]"
                   style={{
-                    width: `${Math.max(0, Math.min(100, (sprintLeft / SPRINT_MS) * 100))}%`,
+                    background:
+                      "linear-gradient(45deg, transparent 49.65%, rgba(28,40,58,0.34) 49.8%, rgba(28,40,58,0.34) 50.2%, transparent 50.35%)",
                   }}
                 />
+                {phase === "done" && result ? (
+                  <LaserOverlay
+                    plan={result.plan}
+                    picked={picked}
+                    cellOk={result.cellOk}
+                    shot={shot}
+                  />
+                ) : null}
+                {fx === "bad" && !reduceMotion ? (
+                  <div className="matrix-flash pointer-events-none absolute inset-0 z-[4] bg-[#d63636]" />
+                ) : null}
+                {party && !reduceMotion ? (
+                  <div className="matrix-gold-flash pointer-events-none absolute inset-0 z-[4] bg-[#ffe08a]" />
+                ) : null}
+                {burst && !reduceMotion ? <Burst token={burstToken} kind={burst} /> : null}
               </div>
-              <p className="mt-2 text-center font-mono text-xs text-muted">
-                Осталось {Math.ceil(sprintLeft / 1000)} с · верных {sprintHits}
-              </p>
-            </section>
-          ) : null}
-
-          <section className="rounded-2xl border border-border bg-surface px-4 py-3 text-center">
-            <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-subtle">
-              {standing.name}
-              {nextRank != null ? ` · до следующего ${nextRank - records.bestScore}` : ""}
+              <div className="mt-1 flex justify-between px-1 font-mono text-[10px] uppercase tracking-wider text-subtle">
+                <span>Старше</span>
+                <span>Младше</span>
+              </div>
+              {shownRange && spot && parsed ? (
+                <div className="mt-2 flex flex-wrap gap-1.5" data-testid="matrix-range-legend">
+                  {(["allin", "raise", "call", "fold"] as const)
+                    .filter((action) => action === "fold" || spot.actions.includes(action))
+                    .map((action) => {
+                      const paint = rangePaint(action, shownCall);
+                      return (
+                        <span
+                          key={action}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-surface-2 px-2 py-1 text-xs text-muted"
+                        >
+                          <i
+                            className="block size-3 rounded-sm"
+                            style={{ background: RANGE_PASTEL[paint] }}
+                          />
+                          {RANGE_CAPTION[paint]}
+                        </span>
+                      );
+                    })}
+                </div>
+              ) : null}
+            </div>
+            <p className="mt-3 text-xs text-muted">
+              {mode === "range"
+                ? shownRange && spot && parsed
+                  ? `На матрице ${spot.title} · ${parsed.bb}bb, спот этого вопроса. Рамка клетки — зона, заливка — действие.`
+                  : "Сначала клетка, затем действие. Лучи к верной клетке появляются после обоих шагов."
+                : "Над диагональю — одномастные, под ней — разномастные. Пары стоят на диагонали."}
             </p>
-            <p
-              key={score}
-              data-testid="matrix-score"
+            <div
+              data-testid="matrix-cheer"
+              role="status"
               className={cn(
-                "font-mono text-4xl text-fg",
-                score > 0 && !reduceMotion && "matrix-score-pop",
+                "pointer-events-none mt-3 flex h-[120px] items-center justify-center overflow-hidden rounded-2xl border px-4 text-center",
+                toast?.kind === "support"
+                  ? "border-[#ffd0b0] bg-[#e07a3d] text-[#1c1408]"
+                  : toast?.kind === "regular"
+                    ? "border-[#d8ffe8] bg-[#1f8a4d] text-white"
+                    : toast
+                      ? "border-[#fff6c8] bg-[#f0c14a] text-[#1c1408]"
+                      : "border-border bg-surface-2 text-muted",
               )}
             >
-              {score}
-            </p>
-          </section>
-          <section className="grid grid-cols-3 gap-px overflow-hidden rounded-2xl border border-border bg-border">
-            {(
-              [
-                ["Серия", stats.streak ? `${stats.streak}×` : "0"],
-                ["Точность", accuracy],
-                ["Решено", String(stats.solved)],
-                ["Очки", String(score)],
-                ["Комбо", `x${comboMultiplier(stats.streak)}`],
-                ["Рекорд", String(records.bestScore)],
-              ] as const
-            ).map(([label, value]) => (
-              <div key={label} className="bg-surface px-2 py-3 text-center">
-                <p className="font-mono text-[10px] uppercase tracking-wider text-subtle">
-                  {label}
-                </p>
+              {toast ? (
                 <p
+                  key={toast.id}
                   className={cn(
-                    "mt-1 font-mono text-lg text-fg",
-                    label === "Комбо" && multPop > 0 && !reduceMotion && "matrix-mult-pop",
+                    "text-[22px] leading-tight font-bold lg:text-[32px]",
+                    !reduceMotion && "matrix-cheer-pop",
                   )}
-                  key={label === "Комбо" ? multPop : label}
                 >
-                  {value}
+                  <span aria-hidden="true">
+                    {toast.kind === "support"
+                      ? "💪 "
+                      : toast.kind === "regular"
+                        ? "✨ "
+                        : toast.kind === "streak"
+                          ? "🔥 "
+                          : "🏆 "}
+                  </span>
+                  {toast.text}
                 </p>
-              </div>
-            ))}
+              ) : (
+                <p className="text-sm text-muted">Здесь появится поздравление или поддержка.</p>
+              )}
+            </div>
           </section>
-          {recordBanner ? (
-            <p className="text-center text-sm font-medium text-ok" aria-live="polite">
-              Новый рекорд!
-            </p>
-          ) : null}
-          {waiting > 0 ? (
-            <p className="text-center font-mono text-xs text-muted">К повтору {waiting}</p>
-          ) : null}
 
-          <section className="rounded-2xl border border-border bg-surface p-4">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <h3 className="text-sm font-medium">Как ориентироваться</h3>
+          <aside className="order-1 space-y-3 lg:order-2">
+            {activeLevel && campScreen === "play" ? (
+              <section
+                data-testid="matrix-campaign-hud"
+                className="rounded-2xl border border-border bg-surface p-3"
+              >
+                <p className="text-sm font-medium">
+                  Уровень {activeLevel.id}. {activeLevel.title}
+                </p>
+                <p className="mt-1 font-mono text-lg">
+                  Верно {stats.correct} из {activeLevel.need}
+                </p>
+                <p className="text-sm text-muted">
+                  Жизни {lives} из {activeLevel.lives} · уровень{" "}
+                  {formatClock(remainingMs(clock - campStart, activeLevel.levelMs))}
+                </p>
+                <p className="mt-1 text-xs text-muted">{passText(activeLevel)}</p>
+              </section>
+            ) : null}
+            {summary ? (
+              <section
+                className="rounded-2xl border border-border bg-surface p-4"
+                data-testid="matrix-results"
+              >
+                <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-subtle">
+                  Сессия
+                </p>
+                <h3 className="mt-1 text-xl font-medium">{summary.title}</h3>
+                <p className="mt-3 text-center font-mono text-5xl text-fg">{summary.score}</p>
+                <p className="text-center text-sm text-muted">
+                  Звание: {rankAt(Math.max(records.bestScore, summary.score)).name}
+                </p>
+                {summary.fresh.score || summary.fresh.streak || summary.fresh.sprint ? (
+                  <p className="mt-2 text-center text-lg font-medium text-ok">Новый рекорд!</p>
+                ) : null}
+                <dl className="mt-3 grid grid-cols-2 gap-2 text-sm">
+                  <div className="rounded-lg bg-surface-2 px-3 py-2">
+                    <dt className="text-xs text-muted">Точность</dt>
+                    <dd className="font-mono text-lg">
+                      {summary.accuracy == null ? "—" : `${summary.accuracy}%`}
+                    </dd>
+                  </div>
+                  <div className="rounded-lg bg-surface-2 px-3 py-2">
+                    <dt className="text-xs text-muted">Среднее время</dt>
+                    <dd className="font-mono text-lg">
+                      {summary.average == null ? "—" : formatSeconds(summary.average)}
+                    </dd>
+                  </div>
+                  <div className="rounded-lg bg-surface-2 px-3 py-2">
+                    <dt className="text-xs text-muted">Лучшая серия</dt>
+                    <dd className="font-mono text-lg">{summary.bestStreak}</dd>
+                  </div>
+                  <div className="rounded-lg bg-surface-2 px-3 py-2">
+                    <dt className="text-xs text-muted">Очки</dt>
+                    <dd className="font-mono text-lg">{summary.score}</dd>
+                  </div>
+                </dl>
+                {summary.sprintCorrect != null ? (
+                  <p className="mt-3 text-sm">
+                    Верных за минуту: <b className="font-mono">{summary.sprintCorrect}</b>
+                  </p>
+                ) : null}
+                <div className="mt-3">
+                  <p className="text-xs text-muted">Где чаще ошибался</p>
+                  {summary.top.length ? (
+                    <ol className="mt-1 space-y-1 font-mono text-sm">
+                      {summary.top.map((item, index) => (
+                        <li key={item.hand}>
+                          {index + 1}. {item.hand} · {item.misses}
+                        </li>
+                      ))}
+                    </ol>
+                  ) : (
+                    <p className="mt-1 text-sm">Ошибок не было.</p>
+                  )}
+                </div>
+                <div className={cn("mt-3 rounded-lg px-3 py-2 text-sm", statusTone)}>{status}</div>
+                <button
+                  type="button"
+                  data-testid="matrix-again"
+                  onClick={again}
+                  className="mt-3 h-11 w-full rounded-lg bg-fg text-sm font-medium text-bg"
+                >
+                  Ещё раз
+                </button>
+                <button
+                  type="button"
+                  data-testid="matrix-train"
+                  disabled={!summary.top.length}
+                  onClick={startTraining}
+                  className="mt-2 h-11 w-full rounded-lg border border-border bg-surface-2 text-sm font-medium disabled:cursor-default disabled:text-muted"
+                >
+                  Тренировать ошибки
+                </button>
+              </section>
+            ) : null}
+            <section
+              className={cn("rounded-2xl border border-border bg-surface p-4", summary && "hidden")}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-subtle">
+                  Найди на карте
+                </p>
+                {pace === "blitz" || campScreen === "play" ? (
+                  <p
+                    className="flex gap-1 text-lg leading-none"
+                    data-testid="matrix-lives"
+                    aria-label={`Жизни: ${lives} из ${activeLevel?.lives ?? BLITZ_LIVES}`}
+                  >
+                    {Array.from({ length: activeLevel?.lives ?? BLITZ_LIVES }, (_, index) => (
+                      <span key={index} className={index < lives ? "text-bad" : "text-subtle"}>
+                        ♥
+                      </span>
+                    ))}
+                  </p>
+                ) : null}
+              </div>
+              {question && spot ? (
+                <p className="mt-1 text-sm font-medium">
+                  {spot.title} · {parsed?.bb}bb
+                </p>
+              ) : (
+                <h3 className="mt-1 text-base font-medium">Где эта рука?</h3>
+              )}
+              {question ? (
+                <>
+                  <p className="text-xs text-muted">
+                    {spot ? spot.line : KIND[question.hand.type]}
+                  </p>
+                  <div
+                    className="mt-3 flex items-center justify-center gap-2"
+                    aria-label={question.hand.label}
+                    data-testid="matrix-hand"
+                  >
+                    <PipCard card={question.cards[0]} tilt={-5} hero />
+                    <PipCard card={question.cards[1]} tilt={5} hero />
+                  </div>
+                  {blitzActive ? (
+                    <div className="mx-auto mt-3 flex max-w-[240px] items-center gap-2">
+                      <svg viewBox="0 0 36 36" className="size-10 shrink-0" aria-hidden="true">
+                        <circle
+                          cx="18"
+                          cy="18"
+                          r="15"
+                          className="fill-none stroke-border"
+                          strokeWidth="3"
+                        />
+                        <circle
+                          cx="18"
+                          cy="18"
+                          r="15"
+                          className={cn("fill-none", blitzDanger ? "stroke-bad" : "stroke-ok")}
+                          strokeWidth="3"
+                          strokeLinecap="round"
+                          strokeDasharray={ring}
+                          strokeDashoffset={ringOffset}
+                          transform="rotate(-90 18 18)"
+                        />
+                      </svg>
+                      <div className="min-w-0 flex-1">
+                        <div className="h-1.5 overflow-hidden rounded-full bg-surface-2">
+                          <div
+                            className={cn("h-full", blitzDanger ? "bg-bad" : "bg-ok")}
+                            style={{
+                              width: `${Math.max(0, Math.min(100, (blitzLeft / handLimit) * 100))}%`,
+                            }}
+                          />
+                        </div>
+                        <p
+                          className={cn(
+                            "mt-1 text-center font-mono text-xs",
+                            blitzDanger ? "text-bad" : "text-muted",
+                          )}
+                        >
+                          {formatSeconds(blitzLeft)}
+                        </p>
+                      </div>
+                    </div>
+                  ) : null}
+                  <p className="text-center text-xs text-muted">{KIND[question.hand.type]}</p>
+                </>
+              ) : (
+                <p className="mt-3 text-sm text-muted">
+                  {mode === "range"
+                    ? "Рука появится, когда будет выбран хотя бы один спот."
+                    : "Сдаём руку…"}
+                </p>
+              )}
+              <div
+                className={cn("mt-3 rounded-lg px-3 py-2 text-sm", statusTone)}
+                aria-live="polite"
+              >
+                {status}
+              </div>
+              {phase === "action" && spot && labels ? (
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  {spot.actions.map((action) => (
+                    <button
+                      key={action}
+                      type="button"
+                      onClick={() => chooseAction(action)}
+                      className={cn("h-11 rounded-lg text-sm font-medium", ACT[action])}
+                    >
+                      {labels[action]}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              {phase === "done" && mix && labels ? (
+                <div className="mt-3 space-y-2">
+                  {segs(mix).map((slice) => (
+                    <div key={slice.a}>
+                      <div className="flex justify-between font-mono text-xs">
+                        <span>{labels[slice.a]}</span>
+                        <span>{slice.p}%</span>
+                      </div>
+                      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-surface-2">
+                        <i
+                          className={cn("block h-full", BAR[slice.a])}
+                          style={{ width: `${slice.p}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
               <button
                 type="button"
-                onClick={() => setRules(true)}
-                className="text-xs text-fg underline"
+                data-testid="matrix-next"
+                disabled={phase !== "done" || campScreen === "fail"}
+                onClick={() => {
+                  if (campScreenRef.current === "fail") return;
+                  deal();
+                }}
+                className="mt-3 h-11 w-full rounded-lg bg-fg text-sm font-medium text-bg disabled:cursor-default disabled:bg-surface-2 disabled:text-muted"
               >
-                Как читать матрицу
+                Следующая рука
               </button>
-            </div>
-            {(
-              [
-                ["1", "bg-[#ddd5fb]", "Обе карты старше 8", "AA–99, AKs…T9o"],
-                ["2", "bg-[#c8efed]", "Одномастные", "одна карта старше 8, другая младше"],
-                ["3", "bg-[#ffd7cb]", "Разномастные", "та же граница, ниже диагонали"],
-                ["4", "bg-[#d6f0d5]", "Обе карты младше 8", "77–22, 76s…32o"],
-                ["8", "bg-[#ffe9b0]", "Граница 8", "88 и строка со столбцом восьмёрок"],
-              ] as const
-            ).map(([mark, color, title, note]) => (
-              <div
-                key={mark}
-                className="flex items-center gap-2 border-t border-border py-2 text-sm"
+              <p className="mt-2 text-center text-[11px] text-subtle">
+                Верный ответ сам сдаёт следующую руку. Enter — сразу.
+              </p>
+            </section>
+
+            {pace === "sprint" && !summary ? (
+              <section
+                className="rounded-2xl border border-border bg-surface px-4 py-3"
+                data-testid="matrix-sprint"
               >
-                <i
-                  className={cn(
-                    "grid size-6 shrink-0 place-items-center rounded-full font-mono text-[11px] text-[#1c1408]",
-                    color,
-                  )}
+                <div className="h-1.5 overflow-hidden rounded-full bg-surface-2">
+                  <div
+                    className="h-full bg-ok"
+                    style={{
+                      width: `${Math.max(0, Math.min(100, (sprintLeft / SPRINT_MS) * 100))}%`,
+                    }}
+                  />
+                </div>
+                <p className="mt-2 text-center font-mono text-xs text-muted">
+                  Осталось {Math.ceil(sprintLeft / 1000)} с · верных {sprintHits}
+                </p>
+              </section>
+            ) : null}
+
+            <section className="rounded-2xl border border-border bg-surface px-4 py-3 text-center">
+              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-subtle">
+                {standing.name}
+                {nextRank != null ? ` · до следующего ${nextRank - records.bestScore}` : ""}
+              </p>
+              <p
+                key={score}
+                data-testid="matrix-score"
+                className={cn(
+                  "font-mono text-4xl text-fg",
+                  score > 0 && !reduceMotion && "matrix-score-pop",
+                )}
+              >
+                {score}
+              </p>
+            </section>
+            <section className="grid grid-cols-3 gap-px overflow-hidden rounded-2xl border border-border bg-border">
+              {(
+                [
+                  ["Серия", stats.streak ? `${stats.streak}×` : "0"],
+                  ["Точность", accuracy],
+                  ["Решено", String(stats.solved)],
+                  ["Очки", String(score)],
+                  ["Комбо", `x${comboMultiplier(stats.streak)}`],
+                  ["Рекорд", String(records.bestScore)],
+                ] as const
+              ).map(([label, value]) => (
+                <div key={label} className="bg-surface px-2 py-3 text-center">
+                  <p className="font-mono text-[10px] uppercase tracking-wider text-subtle">
+                    {label}
+                  </p>
+                  <p
+                    className={cn(
+                      "mt-1 font-mono text-lg text-fg",
+                      label === "Комбо" && multPop > 0 && !reduceMotion && "matrix-mult-pop",
+                    )}
+                    key={label === "Комбо" ? multPop : label}
+                  >
+                    {value}
+                  </p>
+                </div>
+              ))}
+            </section>
+            {recordBanner ? (
+              <p className="text-center text-sm font-medium text-ok" aria-live="polite">
+                Новый рекорд!
+              </p>
+            ) : null}
+            {waiting > 0 ? (
+              <p className="text-center font-mono text-xs text-muted">К повтору {waiting}</p>
+            ) : null}
+
+            <section className="rounded-2xl border border-border bg-surface p-4">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <h3 className="text-sm font-medium">Как ориентироваться</h3>
+                <button
+                  type="button"
+                  onClick={() => setRules(true)}
+                  className="text-xs text-fg underline"
                 >
-                  {mark}
-                </i>
-                <span>
-                  <b className="font-medium">{title}</b>
-                  <span className="mt-0.5 block text-xs text-muted">{note}</span>
-                </span>
+                  Как читать матрицу
+                </button>
               </div>
-            ))}
-          </section>
-        </aside>
-      </div>
+              {(
+                [
+                  ["1", "bg-[#ddd5fb]", "Обе карты старше 8", "AA–99, AKs…T9o"],
+                  ["2", "bg-[#c8efed]", "Одномастные", "одна карта старше 8, другая младше"],
+                  ["3", "bg-[#ffd7cb]", "Разномастные", "та же граница, ниже диагонали"],
+                  ["4", "bg-[#d6f0d5]", "Обе карты младше 8", "77–22, 76s…32o"],
+                  ["8", "bg-[#ffe9b0]", "Граница 8", "88 и строка со столбцом восьмёрок"],
+                ] as const
+              ).map(([mark, color, title, note]) => (
+                <div
+                  key={mark}
+                  className="flex items-center gap-2 border-t border-border py-2 text-sm"
+                >
+                  <i
+                    className={cn(
+                      "grid size-6 shrink-0 place-items-center rounded-full font-mono text-[11px] text-[#1c1408]",
+                      color,
+                    )}
+                  >
+                    {mark}
+                  </i>
+                  <span>
+                    <b className="font-medium">{title}</b>
+                    <span className="mt-0.5 block text-xs text-muted">{note}</span>
+                  </span>
+                </div>
+              ))}
+            </section>
+          </aside>
+        </div>
+      )}
 
       {rules ? (
         <div
