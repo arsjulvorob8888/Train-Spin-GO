@@ -505,3 +505,74 @@
     stroke-dashoffset: 0;
   }
 }
+
+@keyframes matrix-cell-pulse {
+  0% { filter: brightness(1); }
+  35% { filter: brightness(1.45); box-shadow: inset 0 0 0 2px #fff6c8; }
+  100% { filter: brightness(1); }
+}
+
+.matrix-cell-pulse {
+  z-index: 3;
+  animation: matrix-cell-pulse 0.7s ease-out;
+}
+
+@keyframes matrix-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-4px); }
+  40% { transform: translateX(4px); }
+  60% { transform: translateX(-3px); }
+  80% { transform: translateX(2px); }
+}
+
+.matrix-shake { animation: matrix-shake 0.38s ease-in-out; }
+
+@keyframes matrix-flash {
+  0% { opacity: 0; }
+  18% { opacity: 0.45; }
+  100% { opacity: 0; }
+}
+
+.matrix-flash { animation: matrix-flash 0.45s ease-out forwards; }
+
+@keyframes matrix-mult-pop {
+  0% { transform: scale(0.55); }
+  45% { transform: scale(1.4); }
+  100% { transform: scale(1); }
+}
+
+.matrix-mult-pop {
+  display: inline-block;
+  animation: matrix-mult-pop 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes matrix-bit {
+  to { transform: translate(var(--dx), var(--dy)) scale(0.35); opacity: 0; }
+}
+
+.matrix-bit {
+  position: absolute;
+  top: 42%;
+  left: 50%;
+  width: 7px;
+  height: 7px;
+  margin: -3px;
+  border-radius: 999px;
+  opacity: 1;
+  animation: matrix-bit 0.72s ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .matrix-cell-pulse,
+  .matrix-shake,
+  .matrix-flash,
+  .matrix-mult-pop,
+  .matrix-bit {
+    animation: none;
+  }
+
+  .matrix-flash,
+  .matrix-bit {
+    display: none;
+  }
+}
