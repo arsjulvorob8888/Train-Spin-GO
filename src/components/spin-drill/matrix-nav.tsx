@@ -1,3 +1,4 @@
+import { GithubConfetti } from "@/components/spin-drill/github-confetti";
 import { PipCard, type Face } from "@/components/spin-drill/pip-card";
 import { sizedRaise } from "@/lib/spin-drill/equity-calc";
 import { hotCode } from "@/lib/spin-drill/hotkey";
@@ -97,6 +98,7 @@ import {
   type Difficulty,
   type LoseReason,
 } from "@/lib/spin-drill/matrix-campaign";
+import { planConfetti } from "@/lib/spin-drill/github-confetti";
 import { cn } from "@/lib/utils";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 
@@ -609,6 +611,7 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   const [fx, setFx] = useState<"ok" | "bad" | null>(null);
   const [burst, setBurst] = useState<"ok" | "combo" | "record" | "party" | null>(null);
   const [burstToken, setBurstToken] = useState(0);
+  const [confetti, setConfetti] = useState<{ token: number; count: number } | null>(null);
   const [multPop, setMultPop] = useState(0);
   const [recordBanner, setRecordBanner] = useState(false);
   const [reduceMotion, setReduceMotion] = useState(false);
@@ -760,6 +763,12 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
     setBurstToken((value) => value + 1);
   }
 
+  function launchConfetti(input: { streak: number; victory: boolean }) {
+    const plan = planConfetti({ ...input, reducedMotion: reduceMotionRef.current });
+    if (!plan.show) return;
+    setConfetti((current) => ({ token: (current?.token ?? 0) + 1, count: plan.count }));
+  }
+
   function persistRecords(next: { score: number; streak: number; sprint: number | null }) {
     const noted = noteRecords(recordsRef.current, next);
     const was = freshRef.current;
@@ -782,7 +791,7 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
     }
     if (newly) {
       setRecordBanner(true);
-      popBurst("record");
+      if (!isStreakMilestone(next.streak)) popBurst("record");
     }
     return { records: noted.records, fresh: noted.fresh, celebrated: newly };
   }
@@ -896,8 +905,8 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
           partyTimerRef.current = null;
           setParty(false);
         }, 720);
-        if (!saved.celebrated) popBurst("party");
       }
+      launchConfetti({ streak: step.streak, victory: false });
     } else if (step.ok && !saved.celebrated) popBurst("ok");
     const kind = cheerKind({
       ok: step.ok,
@@ -1082,13 +1091,12 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
     const next = applyTrack(campaignRef.current, difficultyRef.current, id, stars);
     writeBook(next);
     const track = next.tracks[difficultyRef.current];
-    if (!reduceMotionRef.current) popBurst("party");
+    launchConfetti({ streak: 0, victory: true });
     const marks = "★★★".slice(0, stars) + "☆☆☆".slice(stars);
     showLine(`Уровень пройден! ${marks}`, "streak");
     const last = CAMPAIGN[CAMPAIGN.length - 1]?.id ?? id;
     if (track.cleared && id === last) {
       if (soundRef.current) playMatrixCue("level", 20);
-      if (!reduceMotionRef.current) popBurst("record");
       setFinale({
         stars: totalStars(track),
         score: scoreRef.current,
@@ -2438,6 +2446,9 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
             </button>
           </div>
         </div>
+      ) : null}
+      {confetti && !reduceMotion ? (
+        <GithubConfetti token={confetti.token} count={confetti.count} />
       ) : null}
     </div>
   );
