@@ -110,6 +110,46 @@ export function failText(level: LevelDef): string {
   return `Проигрыш: кончились жизни (${level.lives}), вышло время уровня${acc}.`;
 }
 
+/** Сколько верных рук ещё нужно до победы. Победа — это `need` верных, не очки. */
+export function handsToWin(need: number, correct: number): number {
+  const left = Math.trunc(need) - Math.max(0, Math.trunc(correct));
+  return left > 0 ? left : 0;
+}
+
+/** «1 рука», «3 руки», «5 рук», «11 рук», «21 рука». */
+export function handsNominative(count: number): string {
+  const n = Math.abs(Math.trunc(count)) % 100;
+  const last = n % 10;
+  if (n > 10 && n < 20) return "рук";
+  if (last === 1) return "рука";
+  if (last >= 2 && last <= 4) return "руки";
+  return "рук";
+}
+
+/** После «не хватило»: «1 руки», «3 рук», «21 руки». */
+export function handsGenitive(count: number): string {
+  const n = Math.abs(Math.trunc(count)) % 100;
+  const last = n % 10;
+  if (last === 1 && n !== 11) return "руки";
+  return "рук";
+}
+
+export function victoryLine(need: number, correct: number): string {
+  const left = handsToWin(need, correct);
+  return `До победы: ${left} ${handsNominative(left)}`;
+}
+
+export function shortfallLine(level: LevelDef, correct: number, reason: LoseReason): string {
+  if (reason === "accuracy") {
+    return level.minAccuracy == null
+      ? "Не хватило точности."
+      : `Не хватило точности: нужно ${level.minAccuracy}%.`;
+  }
+  const left = handsToWin(level.need, correct);
+  if (left === 0) return "Верных рук хватило.";
+  return `Не хватило ${left} ${handsGenitive(left)}.`;
+}
+
 export function freshCampaign(): CampaignSave {
   return { unlocked: 1, stars: {}, cleared: false };
 }

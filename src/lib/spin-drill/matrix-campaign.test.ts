@@ -6,6 +6,9 @@ import {
   canStart,
   failText,
   formatClock,
+  handsToWin,
+  victoryLine,
+  shortfallLine,
   freshCampaign,
   judgeLevel,
   parseCampaign,
@@ -99,6 +102,29 @@ test("прохождение открывает следующий уровен�
   assert.equal(again.cleared, true);
   assert.equal(again.stars[1], 2);
   assert.deepEqual(parseCampaign("нет"), freshCampaign());
+});
+
+test("до победы остаётся столько верных рук, сколько не хватает до need", () => {
+  const level = CAMPAIGN[0];
+  assert.equal(handsToWin(level.need, 0), level.need);
+  assert.match(victoryLine(level.need, 0), new RegExp(`^До победы: ${level.need} `));
+  assert.equal(handsToWin(level.need, level.need - 1), 1);
+  assert.equal(victoryLine(level.need, level.need - 1), "До победы: 1 рука");
+  assert.equal(victoryLine(5, 2), "До победы: 3 руки");
+  assert.equal(victoryLine(5, 5), "До победы: 0 рук");
+  assert.equal(victoryLine(14, 3), "До победы: 11 рук");
+  assert.equal(victoryLine(25, 4), "До победы: 21 рука");
+  assert.equal(shortfallLine({ ...level, need: 5 }, 2, "lives"), "Не хватило 3 рук.");
+  assert.equal(shortfallLine({ ...level, need: 5 }, 4, "time"), "Не хватило 1 руки.");
+  assert.equal(shortfallLine(level, level.need, "lives"), "Верных рук хватило.");
+  const strict = CAMPAIGN.find((item) => item.minAccuracy != null)!;
+  assert.equal(
+    shortfallLine(strict, strict.need, "accuracy"),
+    `Не хватило точности: нужно ${strict.minAccuracy}%.`,
+  );
+  const tuned = tuneLevel(level, "hard");
+  assert.equal(handsToWin(tuned.need, 0), tuned.need);
+  assert.ok(tuned.need > level.need);
 });
 
 test("часы уровня показывают минуты и секунды", () => {

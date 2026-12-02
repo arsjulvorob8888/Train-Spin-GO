@@ -87,8 +87,11 @@ import {
   difficultyTitle,
   freshBook,
   hazardsFor,
+  handsToWin,
   judgeLevel,
   levelById,
+  shortfallLine,
+  victoryLine,
   motionHazards,
   parseBook,
   passText,
@@ -584,6 +587,85 @@ function LaserOverlay({
   );
 }
 
+function RunProgress({
+  need,
+  correct,
+  lives,
+  maxLives,
+}: {
+  need: number;
+  correct: number;
+  lives: number;
+  maxLives: number;
+}) {
+  const left = handsToWin(need, correct);
+  const last = left === 1;
+  const filled = need > 0 ? Math.min(100, (Math.min(correct, need) / need) * 100) : 0;
+  return (
+    <section
+      data-testid="matrix-run-progress"
+      className={cn(
+        "order-first rounded-2xl border px-4 py-3 lg:col-span-2",
+        last ? "border-[#e07a3d] bg-[#fff6ee] text-[#1c1408]" : "border-border bg-surface",
+      )}
+      aria-live="polite"
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p
+            data-testid="matrix-hands-left"
+            className={cn(
+              "text-[1.65rem] leading-tight font-bold sm:text-4xl",
+              last ? "text-[#1c1408]" : "text-fg",
+            )}
+          >
+            {victoryLine(need, correct)}
+          </p>
+          {last ? (
+            <p
+              data-testid="matrix-last-hand"
+              className="mt-1 text-xl leading-tight font-bold text-[#c2410c]"
+            >
+              Последняя рука!
+            </p>
+          ) : null}
+        </div>
+        <p
+          className="shrink-0 text-right"
+          data-testid="matrix-run-lives"
+          aria-label={`Жизни: ${lives} из ${maxLives}`}
+        >
+          <span
+            className={cn(
+              "block font-mono text-[11px] uppercase tracking-[0.14em]",
+              last ? "text-[#7a4a32]" : "text-subtle",
+            )}
+          >
+            Жизни
+          </span>
+          <span className="mt-1 flex justify-end gap-1 text-3xl leading-none sm:text-4xl">
+            {Array.from({ length: maxLives }, (_, index) => (
+              <span key={index} className={index < lives ? "text-bad" : "text-subtle"}>
+                ♥
+              </span>
+            ))}
+          </span>
+        </p>
+      </div>
+      <div
+        className="mt-3 h-1.5 overflow-hidden rounded-full bg-[#3a3a44]"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={need}
+        aria-valuenow={Math.min(Math.max(correct, 0), need)}
+        aria-label={victoryLine(need, correct)}
+      >
+        <div className="h-full rounded-full bg-ok" style={{ width: `${filled}%` }} />
+      </div>
+    </section>
+  );
+}
+
 export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   const [mode, setMode] = useState<Mode>("free");
   const [filter, setFilter] = useState<HandFilter>("all");
@@ -630,9 +712,12 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
   const [campScreen, setCampScreen] = useState<CampScreen>(null);
   const [campLevelId, setCampLevelId] = useState<number | null>(null);
   const [campStart, setCampStart] = useState(0);
-  const [fail, setFail] = useState<{ reason: LoseReason; phrase: string; levelId: number } | null>(
-    null,
-  );
+  const [fail, setFail] = useState<{
+    reason: LoseReason;
+    phrase: string;
+    levelId: number;
+    gap: string;
+  } | null>(null);
   const [finale, setFinale] = useState<{
     stars: number;
     score: number;
@@ -1118,7 +1203,10 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
     const drawn = takeCheer(queuesRef.current, "support");
     queuesRef.current = drawn.queues;
     campScreenRef.current = "fail";
-    setFail({ reason, phrase: drawn.phrase, levelId: campLevelRef.current ?? 1 });
+    const base = levelById(campLevelRef.current ?? 0);
+    const level = base ? tuneLevel(base, difficultyRef.current) : null;
+    const gap = level ? shortfallLine(level, correctRef.current, reason) : "";
+    setFail({ reason, phrase: drawn.phrase, levelId: campLevelRef.current ?? 1, gap });
     setCampScreen("fail");
     showLine(drawn.phrase, "support");
   }
@@ -1833,6 +1921,11 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
                 ? "Время уровня вышло."
                 : "Точность ниже порога."}
           </p>
+          {fail.gap ? (
+            <p className="mt-1 text-base font-medium" data-testid="matrix-fail-gap">
+              {fail.gap}
+            </p>
+          ) : null}
           <p className="mt-2 text-lg font-medium">💪 {fail.phrase}</p>
           <button
             type="button"
@@ -1854,6 +1947,14 @@ export function MatrixNav({ live }: { live: LiveStrategy | null }) {
       ) : null}
       {campScreen === "pick" || campScreen === "champion" || campScreen === "difficulty" ? null : (
         <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
+          {activeLevel && campScreen === "play" ? (
+            <RunProgress
+              need={activeLevel.need}
+              correct={stats.correct}
+              lives={lives}
+              maxLives={activeLevel.lives}
+            />
+          ) : null}
           <section className="order-2 rounded-2xl border border-border bg-surface p-3 sm:p-4 lg:order-1">
             <div className="relative mx-auto w-full max-w-[720px]">
               <div
